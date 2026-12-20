@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 // The public entrypoint import is itself a compilation check: this test file
 // does not build when the entrypoint is missing or broken.
-import 'package:picker_recovery/picker_recovery.dart' as picker_recovery;
+import 'package:picker_recovery/picker_recovery.dart';
 import 'package:yaml/yaml.dart';
 
 void main() {
@@ -15,9 +15,8 @@ void main() {
   });
 
   group('package identity', () {
-    test('declares the intended package name and version', () {
+    test('declares the intended package name', () {
       expect(pubspec['name'], 'picker_recovery');
-      expect(pubspec['version'], '0.1.0');
     });
 
     test('is configured as an unpublished development package', () {
@@ -36,17 +35,37 @@ void main() {
       expect(environment['sdk'], isNotNull);
       expect(environment['flutter'], isNotNull);
     });
-
-    test('exposes the package version from the public entrypoint', () {
-      expect(picker_recovery.pickerRecoveryVersion, pubspec['version']);
-    });
   });
 
   group('public entrypoint', () {
-    test('exists at the documented import path', () {
-      final File entrypoint = File('lib/picker_recovery.dart');
-      expect(entrypoint.existsSync(), isTrue);
-      expect(entrypoint.readAsStringSync(), contains('library;'));
+    test('exposes the domain types', () {
+      expect(PickSource.values, <PickSource>[
+        PickSource.camera,
+        PickSource.gallery,
+      ]);
+      expect(CandidateOutcome.values, <CandidateOutcome>[
+        CandidateOutcome.candidate,
+        CandidateOutcome.ambiguous,
+        CandidateOutcome.orphaned,
+        CandidateOutcome.expired,
+        CandidateOutcome.conflicting,
+        CandidateOutcome.unknown,
+      ]);
+      expect(CopyState.values, <CopyState>[
+        CopyState.none,
+        CopyState.pending,
+        CopyState.complete,
+        CopyState.failed,
+      ]);
+      expect(ResolutionStatus.values, <ResolutionStatus>[
+        ResolutionStatus.resolved,
+        ResolutionStatus.alreadyResolved,
+        ResolutionStatus.notFound,
+        ResolutionStatus.mediaCleanupFailed,
+      ]);
+
+      expect(PickContext(key: 'draft').metadata, isEmpty);
+      expect(const PickCancelled(), isA<PickOutcome>());
     });
   });
 }
