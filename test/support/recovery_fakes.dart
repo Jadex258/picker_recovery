@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:picker_recovery/src/coordinator/picker_adapter.dart';
 import 'package:picker_recovery/src/coordinator/recovery_coordinator.dart';
@@ -166,6 +167,9 @@ final class RecordingMediaStore implements MediaStore {
     }
     return inner.exists(media);
   }
+
+  @override
+  Future<Uint8List> read(StoredMedia media) => inner.read(media);
 
   @override
   Future<MediaInventory> inventory() {

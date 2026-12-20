@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../media.dart';
 import 'media_exceptions.dart';
@@ -326,6 +327,35 @@ final class FileMediaStore implements MediaStore {
       case _MediaRefused():
       case _MediaUnreadable():
         throw const MediaReferenceException();
+    }
+  });
+
+  @override
+  Future<Uint8List> read(StoredMedia media) => _serialized(() async {
+    _checkOpen();
+    final _MediaLayout? layout = _layoutOf(media);
+    if (layout == null) {
+      throw const MediaReferenceException();
+    }
+    final _MediaState state = await _inspect(media, layout);
+    switch (state) {
+      case _MediaMissing():
+      case _MediaRefused():
+      case _MediaUnreadable():
+        throw const MediaReferenceException();
+      case _MediaValid(:final File file):
+        final Uint8List bytes;
+        try {
+          bytes = await file.readAsBytes();
+        } on FileSystemException {
+          throw const MediaReferenceException();
+        }
+        // The length was checked before reading; a concurrent writer outside
+        // the single-owner rule could still change the file in between.
+        if (bytes.length != media.length) {
+          throw const MediaReferenceException();
+        }
+        return bytes;
     }
   });
 

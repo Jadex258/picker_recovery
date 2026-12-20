@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../media.dart';
 
 /// Outcome of an explicit media cleanup request.
@@ -117,6 +119,14 @@ abstract interface class MediaStore {
   /// Returns false when the file is missing. Throws [MediaReferenceException]
   /// when the reference is not owned by this store.
   Future<bool> exists(StoredMedia media);
+
+  /// Reads the bytes of one verified package-owned file.
+  ///
+  /// The reference is validated exactly like [exists]: it must name a regular
+  /// file inside this store's layout, reached without leaving the media root,
+  /// with the recorded length. A missing file, a symbolic link, an unrelated
+  /// reference or a length mismatch throws [MediaReferenceException].
+  Future<Uint8List> read(StoredMedia media);
 
   /// Lists committed and incomplete entries without changing them.
   Future<MediaInventory> inventory();

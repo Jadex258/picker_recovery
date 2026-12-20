@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import '../candidate.dart';
 import '../exceptions.dart';
@@ -212,11 +213,25 @@ final class RecoveryCoordinator {
     return future;
   }
 
+  /// Reports the journal state without reading upstream.
+  ///
+  /// Unlike [recoverLostData], this never calls the picker, so it is safe at
+  /// startup after a restart. It lists outstanding candidates and pending
+  /// requests from durable state only.
+  Future<RecoveryReport> inspect() => _serialized(() async {
+    _checkNotClosed();
+    await _ensureLoadedLocked();
+    return _buildReport(state: _snapshot!.state, upstreamEmpty: true);
+  });
+
   /// Accepts a candidate for one explicitly chosen request.
   ///
   /// [requestId] must be one of the candidate contexts. The resolution is
   /// persisted before owned media is deleted. Use [retain] to keep the media
   /// instead.
+  ///
+  /// Returns [ResolutionStatus.mediaUnavailable] without changing anything
+  /// when the candidate has no complete, readable durable copy.
   Future<ResolutionResult> accept(
     String candidateId, {
     required String requestId,
@@ -240,6 +255,10 @@ final class RecoveryCoordinator {
         'requestId',
         'is not a context of the candidate',
       );
+    }
+    final ResolutionResult? unavailable = await _unusableCopy(candidate);
+    if (unavailable != null) {
+      return unavailable;
     }
     final RequestRecord? request = state.requestById(requestId);
     final DateTime now = _nowAfter(candidate.recoveredAt);
@@ -337,6 +356,9 @@ final class RecoveryCoordinator {
 
   /// Resolves a candidate without associating it and transfers its media to
   /// the caller.
+  ///
+  /// Returns [ResolutionStatus.mediaUnavailable] without changing anything
+  /// when the candidate has no complete, readable durable copy.
   Future<ResolutionResult> retain(String candidateId) => _serialized(() async {
     _checkNotClosed();
     await _ensureLoadedLocked();
@@ -348,6 +370,10 @@ final class RecoveryCoordinator {
     }
     if (candidate.isResolved) {
       return const ResolutionResult(ResolutionStatus.alreadyResolved);
+    }
+    final ResolutionResult? unavailable = await _unusableCopy(candidate);
+    if (unavailable != null) {
+      return unavailable;
     }
     final DateTime now = _nowAfter(candidate.recoveredAt);
     final CandidateRecord resolved = _withResolution(
@@ -616,6 +642,20 @@ final class RecoveryCoordinator {
       errors: List<String>.unmodifiable(errors),
     );
   });
+
+  /// Returns the bytes of one verified package-owned recovered file.
+  ///
+  /// The reference must come from this coordinator's journal or from a
+  /// resolution result. Invalid layouts, traversal, symlink escapes, missing
+  /// files and unrelated references are rejected.
+  Future<Uint8List> readMedia(StoredMedia media) async {
+    _checkNotClosed();
+    try {
+      return await _mediaStore.read(media);
+    } on MediaException {
+      throw const MediaAccessException();
+    }
+  }
 
   /// Releases the coordinator and both stores.
   ///
@@ -999,6 +1039,27 @@ final class RecoveryCoordinator {
   // ---------------------------------------------------------------------------
   // Resolution helpers.
   // ---------------------------------------------------------------------------
+
+  /// Returns a refusal result when a candidate has no usable durable copy.
+  ///
+  /// An incomplete or failed copy never becomes a successful recovery, and a
+  /// complete record whose file disappeared is no better. A resolved candidate
+  /// is handled before this check, so an already consumed copy still reports
+  /// idempotent success.
+  Future<ResolutionResult?> _unusableCopy(CandidateRecord candidate) async {
+    final StoredMedia? media = candidate.media;
+    if (candidate.copyState != CopyState.complete || media == null) {
+      return const ResolutionResult(ResolutionStatus.mediaUnavailable);
+    }
+    try {
+      if (!await _mediaStore.exists(media)) {
+        return const ResolutionResult(ResolutionStatus.mediaUnavailable);
+      }
+    } on MediaException {
+      return const ResolutionResult(ResolutionStatus.mediaUnavailable);
+    }
+    return null;
+  }
 
   Future<void> _commitOrThrow(JournalState next) async {
     try {

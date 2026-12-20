@@ -57,3 +57,15 @@ final class RecoveryUnavailableException extends PickerRecoveryException {
   /// Machine-readable cause.
   final RecoveryUnavailableReason reason;
 }
+
+/// A durable media reference could not be read as a package-owned file.
+///
+/// The reference may have an invalid layout, escape the media root through
+/// traversal or a symbolic link, name a missing file, belong to another store
+/// or have a different length than recorded. The message never includes the
+/// path or any upstream metadata.
+final class MediaAccessException extends PickerRecoveryException {
+  /// Creates a media access failure.
+  const MediaAccessException()
+    : super('the media reference is not a readable package-owned file');
+}

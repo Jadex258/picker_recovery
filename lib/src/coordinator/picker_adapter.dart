@@ -51,6 +51,11 @@ final class LostPickData {
   /// Whether the read returned nothing at all.
   bool get isEmpty =>
       files.isEmpty && errorCode == null && errorMessage == null;
+
+  @override
+  String toString() =>
+      'LostPickData(files: ${files.length}, kind: ${kind.name}, '
+      'hasError: ${errorCode != null || errorMessage != null})';
 }
 
 /// The picker boundary used by the coordinator.

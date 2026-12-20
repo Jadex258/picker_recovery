@@ -1321,6 +1321,110 @@ void main() {
     });
   });
 
+  group('read', () {
+    test('returns the durable bytes after the source is removed', () async {
+      final List<int> bytes = _pattern(37);
+      final File source = await _source('photo.jpg', bytes);
+      final FileMediaStore store = _store();
+      final StoredMedia media = await store.copyFrom(source.path);
+      await source.delete();
+
+      expect(await store.read(media), bytes);
+      await store.close();
+    });
+
+    test('rejects a foreign layout and a missing owned name', () async {
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'foreign/one.jpg', length: 1)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await expectLater(
+        store.read(
+          StoredMedia(
+            relativePath: 'objects/0123456789abcdef0123456789abcdef.media',
+            length: 1,
+          ),
+        ),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a length mismatch', () async {
+      final File source = await _source('photo.jpg', _pattern(10));
+      final FileMediaStore store = _store();
+      final StoredMedia media = await store.copyFrom(source.path);
+
+      await expectLater(
+        store.read(
+          StoredMedia(
+            relativePath: media.relativePath,
+            length: media.length + 1,
+          ),
+        ),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a directory at the media path', () async {
+      const String id = '0123456789abcdef0123456789abcdef';
+      await Directory(
+        _join(_join(_mediaRoot.path, kMediaObjectsDirectoryName), '$id.media'),
+      ).create(recursive: true);
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'objects/$id.media', length: 1)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a symbolic-link media path', () async {
+      const String id = '0123456789abcdef0123456789abcdef';
+      final File outside = File(_join(_sandbox.path, 'outside-read.jpg'));
+      await outside.writeAsBytes(_pattern(5));
+      await Directory(_join(_mediaRoot.path, kMediaObjectsDirectoryName))
+          .create(recursive: true);
+      if (!await _tryLink(_objectFile(id).path, outside.path)) {
+        markTestSkipped('symbolic links are not available on this runner');
+        return;
+      }
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'objects/$id.media', length: 5)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a symlinked objects directory', () async {
+      const String id = '0123456789abcdef0123456789abcdef';
+      final Directory outside = Directory(_join(_sandbox.path, 'outside-read'));
+      await outside.create();
+      await File(_join(outside.path, '$id.media')).writeAsBytes(_pattern(5));
+      await _mediaRoot.create();
+      if (!await _tryLink(
+        _join(_mediaRoot.path, kMediaObjectsDirectoryName),
+        outside.path,
+      )) {
+        markTestSkipped('symbolic links are not available on this runner');
+        return;
+      }
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'objects/$id.media', length: 5)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+  });
+
   group('inventory', () {
     test('is empty for a missing or empty root', () async {
       final FileMediaStore store = _store();
