@@ -692,6 +692,105 @@ void main() {
     });
 
     test(
+      'treats a typed existing-file exception as a collision on every platform',
+      () async {
+        final File source = await _source('photo.jpg', _pattern(8));
+        final String objectsPath = _join(
+          _mediaRoot.path,
+          kMediaObjectsDirectoryName,
+        );
+        const List<String> ids = <String>[
+          '00000000000000000000000000000001',
+          '00000000000000000000000000000002',
+          '00000000000000000000000000000003',
+        ];
+        int attempts = 0;
+        final FileMediaStore store = _store(
+          ids: () => ids[attempts < ids.length ? attempts : ids.length - 1],
+          exclusiveFileCreator: (File file) async {
+            if (_sameDirectory(file.parent.path, objectsPath)) {
+              attempts++;
+              if (attempts <= 2) {
+                // The numeric code alone would be an unrelated error. The
+                // typed exception must be recognized on every platform.
+                throw PathExistsException(
+                  file.path,
+                  const OSError('already exists', 5),
+                );
+              }
+            }
+            await file.create(exclusive: true);
+          },
+        );
+
+        final StoredMedia media = await store.copyFrom(source.path);
+        await store.close();
+
+        expect(attempts, 3);
+        expect(
+          media.relativePath,
+          '$kMediaObjectsDirectoryName/${ids[2]}$kMediaFileSuffix',
+        );
+      },
+    );
+
+    test(
+      'restricts numeric collision fallbacks to the host platform',
+      () async {
+        final File source = await _source('photo.jpg', _pattern(8));
+        final String objectsPath = _join(
+          _mediaRoot.path,
+          kMediaObjectsDirectoryName,
+        );
+        const String id = '0123456789abcdef0123456789abcdef';
+
+        Future<(int, Object?)> attemptWith(int code) async {
+          int attempts = 0;
+          final FileMediaStore store = _store(
+            ids: () => id,
+            exclusiveFileCreator: (File file) async {
+              if (_sameDirectory(file.parent.path, objectsPath)) {
+                attempts++;
+                throw FileSystemException(
+                  'injected',
+                  file.path,
+                  OSError('injected', code),
+                );
+              }
+              await file.create(exclusive: true);
+            },
+          );
+          Object? caught;
+          try {
+            await store.copyFrom(source.path);
+          } catch (error) {
+            caught = error;
+          }
+          await store.close();
+          return (attempts, caught);
+        }
+
+        if (Platform.isWindows) {
+          final (int attempts, Object? error) = await attemptWith(17);
+          expect(attempts, 1, reason: '17 is not a Windows collision code');
+          expect(error, isA<MediaPersistenceException>());
+
+          final (int retries, Object? exhausted) = await attemptWith(80);
+          expect(retries, 8);
+          expect(exhausted, isA<MediaDestinationExistsException>());
+        } else {
+          final (int retries, Object? exhausted) = await attemptWith(17);
+          expect(retries, 8, reason: '17 is POSIX EEXIST');
+          expect(exhausted, isA<MediaDestinationExistsException>());
+
+          final (int attempts, Object? error) = await attemptWith(80);
+          expect(attempts, 1, reason: '80 is not a POSIX collision code');
+          expect(error, isA<MediaPersistenceException>());
+        }
+      },
+    );
+
+    test(
       'sanitizes an objects enumeration failure after a partial result',
       () async {
         final List<int> bytes = _pattern(8);
