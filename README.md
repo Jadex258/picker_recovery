@@ -5,9 +5,11 @@ killed the host process before the result reached the app.
 
 ## Status
 
-Early development. This repository currently contains the package scaffold and
-continuous integration only. The recovery coordinator is not implemented yet,
-and the package is not published on pub.dev (`publish_to: none`).
+Early development. This repository currently contains the package scaffold,
+continuous integration and the public domain models for pick contexts,
+recovered candidates and normal pick results. The recovery coordinator,
+journal, media store and platform adapter are not implemented yet, and the
+package is not published on pub.dev (`publish_to: none`).
 
 ## Scope
 
@@ -17,7 +19,8 @@ and the package is not published on pub.dev (`publish_to: none`).
   read at startup automatically.
 - A recovered file is reported as a candidate with request context. The package
   never claims that it is proven to belong to a request, and the app must
-  confirm with the user before associating it.
+  check the account and draft ownership and confirm with the user before
+  associating it.
 
 Not in scope for 0.1.0: video, multi-select, iOS or other platforms, background
 workers, database storage and encryption.
@@ -33,7 +36,9 @@ workers, database storage and encryption.
 
 ## Development
 
-Requires Flutter 3.47.5 (Dart 3.13.4) or later.
+The declared SDK constraints are Dart `^3.13.0` and Flutter `>=3.47.0`.
+Development and CI have only been verified with Flutter 3.47.5 (Dart 3.13.4);
+other versions inside the declared range are not tested.
 
 ```sh
 flutter pub get
