@@ -111,6 +111,31 @@ List<int> _withVersion(List<int> bytes, int version) {
   return utf8.encode(jsonEncode(json));
 }
 
+List<int> _futureWithExtraKeys(JournalState state, int generation) {
+  final Map<String, Object?> json = jsonDecode(
+    utf8.decode(_encode(state, generation)),
+  ) as Map<String, Object?>;
+  json['schemaVersion'] = 99;
+  json['futureField'] = <String, Object?>{'added': true};
+  return utf8.encode(jsonEncode(json));
+}
+
+List<int> _futureWithoutV1Fields(JournalState state, int generation) {
+  final Map<String, Object?> json = jsonDecode(
+    utf8.decode(_encode(state, generation)),
+  ) as Map<String, Object?>;
+  json['schemaVersion'] = 99;
+  json.remove('requests');
+  json.remove('candidates');
+  return utf8.encode(jsonEncode(json));
+}
+
+List<String> _corruptFiles() => _root
+    .listSync()
+    .map((FileSystemEntity e) => e.path.split(Platform.pathSeparator).last)
+    .where((String name) => name.startsWith(kJournalCorruptPrefix))
+    .toList();
+
 final class _InjectedFault implements Exception {
   _InjectedFault(this.phase);
   final JournalWritePhase phase;
@@ -1066,9 +1091,19 @@ void main() {
     });
 
     test('a blocked backup path fails the backup replace', () async {
-      final FileJournalStore store = await _open();
-      await store.update((JournalState current) => _pendingState());
-      await Directory(_path(kJournalBackupFileName)).create();
+      final FileJournalStore setup = await _open();
+      await setup.update((JournalState current) => _pendingState());
+      await setup.close();
+
+      final FileJournalStore store = FileJournalStore(
+        _root,
+        faultInjector: (JournalWritePhase phase) {
+          if (phase == JournalWritePhase.afterBackupWrite) {
+            Directory(_path(kJournalBackupFileName)).createSync();
+          }
+        },
+      );
+      await store.load();
       await expectLater(
         store.update((JournalState current) => current),
         throwsA(isA<JournalPersistenceException>()),
@@ -1096,6 +1131,414 @@ void main() {
         throwsA(isA<JournalPersistenceException>()),
       );
       await store.close();
+    });
+  });
+
+  group('future formats are preserved', () {
+    test('a future primary with extra keys is never repaired', () async {
+      final List<int> future = _futureWithExtraKeys(_pendingState(), 5);
+      final List<int> backupBytes = _encode(_pendingState(), 1);
+      await _writeRaw(kJournalFileName, future);
+      await _writeRaw(kJournalBackupFileName, backupBytes);
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await expectLater(
+        store.load(),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      await expectLater(
+        store.update(
+          (JournalState current) => current.withRecords(
+            requests: <RequestRecord>[
+              _request(
+                id: 'request-9',
+                status: RequestStatus.abandoned,
+                closedAt: DateTime.utc(2026, 1, 1, 13),
+              ),
+            ],
+          ),
+        ),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(await _journalFile().readAsBytes(), future);
+      expect(
+        await _journalFile(kJournalBackupFileName).readAsBytes(),
+        backupBytes,
+      );
+      expect(_corruptFiles(), isEmpty);
+      await store.close();
+    });
+
+    test('a future primary without v1 fields is never quarantined', () async {
+      final List<int> future = _futureWithoutV1Fields(_pendingState(), 5);
+      final List<int> backupBytes = _encode(_pendingState(), 1);
+      await _writeRaw(kJournalFileName, future);
+      await _writeRaw(kJournalBackupFileName, backupBytes);
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await expectLater(
+        store.load(),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      await expectLater(
+        store.recoverFromBackup(),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(await _journalFile().readAsBytes(), future);
+      expect(
+        await _journalFile(kJournalBackupFileName).readAsBytes(),
+        backupBytes,
+      );
+      expect(_corruptFiles(), isEmpty);
+      await store.close();
+    });
+
+    test('a future backup with extra keys blocks a healthy primary', () async {
+      final List<int> primaryBytes = _encode(_pendingState(), 2);
+      final List<int> future = _futureWithExtraKeys(_pendingState(), 1);
+      await _writeRaw(kJournalFileName, primaryBytes);
+      await _writeRaw(kJournalBackupFileName, future);
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await expectLater(
+        store.load(),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      await expectLater(
+        store.update((JournalState current) => current),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(await _journalFile().readAsBytes(), primaryBytes);
+      expect(await _journalFile(kJournalBackupFileName).readAsBytes(), future);
+      await store.close();
+    });
+
+    test(
+      'a future backup without v1 fields blocks a healthy primary',
+      () async {
+        final List<int> primaryBytes = _encode(_pendingState(), 2);
+        final List<int> future = _futureWithoutV1Fields(_pendingState(), 1);
+        await _writeRaw(kJournalFileName, primaryBytes);
+        await _writeRaw(kJournalBackupFileName, future);
+
+        final FileJournalStore store = FileJournalStore(_root);
+        await expectLater(
+          store.load(),
+          throwsA(isA<UnsupportedJournalVersionException>()),
+        );
+        await expectLater(
+          store.update((JournalState current) => current),
+          throwsA(isA<UnsupportedJournalVersionException>()),
+        );
+        expect(await _journalFile().readAsBytes(), primaryBytes);
+        expect(
+          await _journalFile(kJournalBackupFileName).readAsBytes(),
+          future,
+        );
+        await store.close();
+      },
+    );
+
+    test('a future backup is not reclassified as corruption', () async {
+      final List<int> damaged = utf8.encode('{broken');
+      final List<int> future = _futureWithExtraKeys(_pendingState(), 1);
+      await _writeRaw(kJournalFileName, damaged);
+      await _writeRaw(kJournalBackupFileName, future);
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await expectLater(
+        store.load(),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(await _journalFile().readAsBytes(), damaged);
+      expect(await _journalFile(kJournalBackupFileName).readAsBytes(), future);
+      await store.close();
+    });
+  });
+
+  group('stale snapshots cannot authorize writes', () {
+    test(
+      'a failed load over a fresh snapshot does not authorize gen 1',
+      () async {
+        final FileJournalStore store = await _open();
+        expect((await store.load()).generation, 0);
+        final List<int> future = _futureWithExtraKeys(JournalState.empty(), 1);
+        await _writeRaw(kJournalFileName, future);
+
+        await expectLater(
+          store.load(),
+          throwsA(isA<UnsupportedJournalVersionException>()),
+        );
+        await expectLater(
+          store.update((JournalState current) => _pendingState()),
+          throwsA(isA<UnsupportedJournalVersionException>()),
+        );
+        expect(await _journalFile().readAsBytes(), future);
+        expect(await _journalFile(kJournalBackupFileName).exists(), isFalse);
+        await store.close();
+      },
+    );
+
+    test(
+      'a failed load over a healthy snapshot does not authorize a write',
+      () async {
+        final FileJournalStore setup = await _open();
+        await setup.update((JournalState current) => _pendingState());
+        await setup.close();
+
+        final FileJournalStore store = FileJournalStore(_root);
+        await store.load();
+        final List<int> future = _futureWithExtraKeys(_pendingState(), 2);
+        await _writeRaw(kJournalFileName, future);
+        await expectLater(
+          store.load(),
+          throwsA(isA<UnsupportedJournalVersionException>()),
+        );
+        await expectLater(
+          store.update((JournalState current) => current),
+          throwsA(isA<UnsupportedJournalVersionException>()),
+        );
+        expect(await _journalFile().readAsBytes(), future);
+        expect(await _journalFile(kJournalBackupFileName).exists(), isFalse);
+        await store.close();
+      },
+    );
+
+    test('an update without a reload revalidates a future primary', () async {
+      final FileJournalStore store = await _open();
+      await store.update((JournalState current) => _pendingState());
+      final List<int> future = _futureWithExtraKeys(_pendingState(), 2);
+      await _writeRaw(kJournalFileName, future);
+
+      await expectLater(
+        store.update((JournalState current) => current),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(await _journalFile().readAsBytes(), future);
+      expect(await _journalFile(kJournalBackupFileName).exists(), isFalse);
+      await store.close();
+    });
+
+    test('an update without a reload revalidates a future backup', () async {
+      final FileJournalStore setup = await _open();
+      await setup.update((JournalState current) => _pendingState());
+      await setup.update((JournalState current) => _acknowledgedState());
+      await setup.close();
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await store.load();
+      final List<int> primaryBytes = await _journalFile().readAsBytes();
+      final List<int> future = _futureWithExtraKeys(_pendingState(), 1);
+      await _writeRaw(kJournalBackupFileName, future);
+
+      await expectLater(
+        store.update((JournalState current) => current),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(await _journalFile().readAsBytes(), primaryBytes);
+      expect(await _journalFile(kJournalBackupFileName).readAsBytes(), future);
+      await store.close();
+    });
+
+    test(
+      'an update cannot rotate a damaged primary over the last backup',
+      () async {
+        final FileJournalStore setup = await _open();
+        await setup.update((JournalState current) => _pendingState());
+        await setup.update((JournalState current) => _acknowledgedState());
+        await setup.close();
+
+        final FileJournalStore store = FileJournalStore(_root);
+        await store.load();
+        final List<int> damaged = (await _journalFile().readAsBytes()).sublist(
+          0,
+          9,
+        );
+        final List<int> backupBytes = await _journalFile(kJournalBackupFileName)
+            .readAsBytes();
+        await _writeRaw(kJournalFileName, damaged);
+
+        await expectLater(
+          store.update(
+            (JournalState current) => current.withRecords(
+              requests: <RequestRecord>[
+                _request(
+                  id: 'request-9',
+                  status: RequestStatus.abandoned,
+                  closedAt: DateTime.utc(2026, 1, 1, 13),
+                ),
+              ],
+            ),
+          ),
+          throwsA(isA<JournalCorruptedException>()),
+        );
+        expect(await _journalFile().readAsBytes(), damaged);
+        expect(
+          await _journalFile(kJournalBackupFileName).readAsBytes(),
+          backupBytes,
+        );
+        await store.close();
+      },
+    );
+
+    test('a backup that appears over a fresh snapshot is refused', () async {
+      final FileJournalStore store = await _open();
+      final List<int> backupBytes = _encode(_pendingState(), 1);
+      await _writeRaw(kJournalBackupFileName, backupBytes);
+
+      await expectLater(
+        store.update((JournalState current) => _pendingState()),
+        throwsA(isA<JournalCorruptedException>()),
+      );
+      expect(
+        await _journalFile(kJournalBackupFileName).readAsBytes(),
+        backupBytes,
+      );
+      expect(await _journalFile().exists(), isFalse);
+      await store.close();
+    });
+
+    test('a damaged backup is replaced by the validated primary', () async {
+      final FileJournalStore setup = await _open();
+      await setup.update((JournalState current) => _pendingState());
+      await setup.update((JournalState current) => _acknowledgedState());
+      await setup.close();
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await store.load();
+      await _writeRaw(kJournalBackupFileName, utf8.encode('{broken'));
+
+      final JournalSnapshot snapshot = await store.update(
+        (JournalState current) => current.withRecords(
+          requests: <RequestRecord>[
+            _request(
+              id: 'request-9',
+              status: RequestStatus.abandoned,
+              closedAt: DateTime.utc(2026, 1, 1, 13),
+            ),
+          ],
+        ),
+      );
+      expect(snapshot.generation, 3);
+      expect(
+        JournalCodec.decode(
+          await _journalFile(kJournalBackupFileName).readAsBytes(),
+        ).generation,
+        2,
+      );
+      await store.close();
+    });
+
+    test('a backup contradicting the primary is refused', () async {
+      final FileJournalStore setup = await _open();
+      await setup.update((JournalState current) => _pendingState());
+      await setup.update((JournalState current) => _acknowledgedState());
+      await setup.close();
+
+      final FileJournalStore store = FileJournalStore(_root);
+      await store.load();
+      final List<int> primaryBytes = await _journalFile().readAsBytes();
+      final List<int> contradictory = _encode(_pendingState(), 2);
+      await _writeRaw(kJournalBackupFileName, contradictory);
+
+      await expectLater(
+        store.update((JournalState current) => current),
+        throwsA(isA<JournalCorruptedException>()),
+      );
+      expect(await _journalFile().readAsBytes(), primaryBytes);
+      expect(
+        await _journalFile(kJournalBackupFileName).readAsBytes(),
+        contradictory,
+      );
+      await store.close();
+    });
+
+    test('a fault during recovery does not keep a stale snapshot', () async {
+      final FileJournalStore setup = await _open();
+      await setup.update((JournalState current) => _pendingState());
+      await setup.update((JournalState current) => _acknowledgedState());
+      await setup.close();
+      await _writeRaw(kJournalFileName, utf8.encode('{broken'));
+
+      bool fired = false;
+      final FileJournalStore store = FileJournalStore(
+        _root,
+        faultInjector: (JournalWritePhase phase) {
+          if (!fired && phase == JournalWritePhase.afterPrimaryReplace) {
+            fired = true;
+            throw _InjectedFault(phase);
+          }
+        },
+      );
+      expect((await store.load()).health, JournalHealth.degraded);
+      await expectLater(
+        store.recoverFromBackup(),
+        throwsA(isA<_InjectedFault>()),
+      );
+
+      final JournalSnapshot after = await store.load();
+      expect(after.health, JournalHealth.healthy);
+      expect(after.generation, 2);
+      await store.close();
+    });
+
+    test('an uncertain commit is not discarded by the next update', () async {
+      final FileJournalStore setup = await _open();
+      await setup.update((JournalState current) => _pendingState());
+      await setup.close();
+
+      bool fired = false;
+      final FileJournalStore store = FileJournalStore(
+        _root,
+        faultInjector: (JournalWritePhase phase) {
+          if (!fired && phase == JournalWritePhase.afterPrimaryReplace) {
+            fired = true;
+            throw _InjectedFault(phase);
+          }
+        },
+      );
+      await store.load();
+      await expectLater(
+        store.update((JournalState current) => _acknowledgedState()),
+        throwsA(isA<_InjectedFault>()),
+      );
+
+      // No manual reload: the next update must build on the committed
+      // acknowledgement, not on the stale pending snapshot.
+      final JournalSnapshot after = await store.update(
+        (JournalState current) => current.withRecords(
+          requests: <RequestRecord>[
+            _request(
+              id: 'request-9',
+              status: RequestStatus.abandoned,
+              closedAt: DateTime.utc(2026, 1, 1, 13),
+            ),
+          ],
+        ),
+      );
+      expect(after.generation, 3);
+      expect(
+        after.state.candidateById('candidate-1')?.resolution,
+        CandidateResolution.accepted,
+      );
+      expect(after.state.requestById('request-9'), isNotNull);
+      await store.close();
+
+      final FileJournalStore reopened = await _open();
+      final JournalSnapshot disk = await reopened.load();
+      expect(disk.generation, 3);
+      expect(
+        disk.state.candidateById('candidate-1')?.resolution,
+        CandidateResolution.accepted,
+      );
+      expect(disk.state.requestById('request-9'), isNotNull);
+      expect(
+        JournalCodec.decode(
+          await _journalFile(kJournalBackupFileName).readAsBytes(),
+        ).generation,
+        2,
+      );
+      await reopened.close();
     });
   });
 

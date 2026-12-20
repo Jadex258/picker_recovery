@@ -87,13 +87,9 @@ abstract final class JournalCodec {
       throw const JournalFormatException('journal is not readable JSON');
     }
     final Map<String, Object?> json = _object(raw, 'journal');
-    _exactKeys(json, const <String>{
-      'schemaVersion',
-      'generation',
-      'requests',
-      'candidates',
-    }, 'journal');
-
+    // The version discriminator is checked before any version-specific shape.
+    // A future document may add or rename fields, and it must be classified as
+    // unsupported rather than corrupt so it is never repaired or overwritten.
     final int version = _integer(json['schemaVersion'], 'schemaVersion');
     if (version != schemaVersion) {
       throw UnsupportedJournalVersionException(
@@ -101,6 +97,13 @@ abstract final class JournalCodec {
         supportedVersion: schemaVersion,
       );
     }
+    _exactKeys(json, const <String>{
+      'schemaVersion',
+      'generation',
+      'requests',
+      'candidates',
+    }, 'journal');
+
     final int generation = _integer(json['generation'], 'generation');
     if (generation < 1) {
       throw const JournalFormatException('generation must be at least 1');

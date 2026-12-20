@@ -243,6 +243,34 @@ void main() {
       }
     });
 
+    test('classifies a future version before checking v1 fields', () {
+      final Map<String, Object?> extraKey = _documentJson(version: 99)
+        ..['futureField'] = true;
+      expect(
+        () => _decodeDocument(extraKey),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      expect(
+        () => _decodeDocument(<String, Object?>{
+          'schemaVersion': 99,
+          'generation': 1,
+        }),
+        throwsA(isA<UnsupportedJournalVersionException>()),
+      );
+      // A malformed discriminator is still a strict format error.
+      expect(
+        () => _decodeDocument(<String, Object?>{'generation': 1}),
+        throwsA(isA<JournalFormatException>()),
+      );
+      expect(
+        () => _decodeDocument(<String, Object?>{
+          'schemaVersion': '99',
+          'generation': 1,
+        }),
+        throwsA(isA<JournalFormatException>()),
+      );
+    });
+
     test('rejects a non-integer or negative generation', () {
       for (final Object? generation in <Object?>['1', 1.5, -1, null]) {
         final Map<String, Object?> document = _documentJson();

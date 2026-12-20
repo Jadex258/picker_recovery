@@ -92,6 +92,8 @@ final class FileJournalStore implements JournalStore {
   @override
   Future<JournalSnapshot> load() => _serialized(() async {
     _checkOpen();
+    // A failed reload must not leave an earlier writable snapshot behind.
+    _snapshot = null;
     final JournalSnapshot snapshot = await _readSnapshot();
     _snapshot = snapshot;
     return snapshot;
@@ -114,7 +116,17 @@ final class FileJournalStore implements JournalStore {
     final List<int> bytes = JournalCodec.encode(document);
     // Validate the exact bytes before any file is touched.
     JournalCodec.decode(bytes);
-    await _commit(bytes);
+    try {
+      // The cached snapshot is not authority over the disk. Revalidate the
+      // exact generation before rotating the primary into the backup slot.
+      final List<int>? backupSource = await _verifyForUpdate(current);
+      await _commit(bytes, backupSource: backupSource);
+    } catch (_) {
+      // The disk no longer matches the cache, or the commit outcome is
+      // uncertain. The next operation must reload before writing.
+      _snapshot = null;
+      rethrow;
+    }
     final JournalSnapshot snapshot = JournalSnapshot(
       state: next,
       generation: document.generation,
@@ -188,7 +200,15 @@ final class FileJournalStore implements JournalStore {
     );
     final List<int> bytes = JournalCodec.encode(document);
     JournalCodec.decode(bytes);
-    await _commit(bytes);
+    try {
+      // Recheck the exact backup that was presented, immediately before it
+      // is used to commit a new generation.
+      await _verifyForRecovery(backupDocument);
+      await _commit(bytes, backupSource: null);
+    } catch (_) {
+      _snapshot = null;
+      rethrow;
+    }
     final JournalSnapshot snapshot = JournalSnapshot(
       state: document.state,
       generation: document.generation,
@@ -303,6 +323,12 @@ final class FileJournalStore implements JournalStore {
           'backup generation is newer than the primary',
         );
       }
+      if (document.generation == primary.generation &&
+          document.state != primary.state) {
+        throw const JournalCorruptedException(
+          'backup contradicts the primary at the same generation',
+        );
+      }
     } on UnsupportedJournalVersionException {
       rethrow;
     } on JournalFormatException {
@@ -328,7 +354,104 @@ final class FileJournalStore implements JournalStore {
     }
   }
 
-  Future<void> _commit(List<int> bytes) async {
+  Future<List<int>?> _verifyForUpdate(JournalSnapshot current) async {
+    final File primary = _primaryFile;
+    final File backup = _backupFile;
+    final bool primaryExists = await _exists(primary.path);
+
+    if (current.generation == 0) {
+      if (primaryExists) {
+        throw const JournalCorruptedException(
+          'a primary appeared after the journal was loaded',
+        );
+      }
+      if (await _exists(backup.path)) {
+        // Decode first so a future format keeps its typed error.
+        await _readDocument(backup);
+        throw const JournalCorruptedException(
+          'a backup appeared after the journal was loaded',
+        );
+      }
+      return null;
+    }
+
+    if (!primaryExists) {
+      throw const JournalCorruptedException(
+        'the primary journal disappeared after it was loaded',
+      );
+    }
+    final _ReadDocument primaryRead = await _readDocument(primary);
+    if (primaryRead.document.generation != current.generation ||
+        primaryRead.document.state != current.state) {
+      throw const JournalCorruptedException(
+        'the primary journal changed after it was loaded',
+      );
+    }
+
+    if (await _exists(backup.path)) {
+      final _ReadDocument backupRead;
+      try {
+        backupRead = await _readDocument(backup);
+      } on JournalCorruptedException {
+        // A damaged backup is replaceable. A future one rethrows before this.
+        return primaryRead.bytes;
+      }
+      if (backupRead.document.generation > primaryRead.document.generation) {
+        throw const JournalCorruptedException(
+          'backup generation is newer than the primary',
+        );
+      }
+      if (backupRead.document.generation == primaryRead.document.generation &&
+          backupRead.document.state != primaryRead.document.state) {
+        throw const JournalCorruptedException(
+          'backup contradicts the primary at the same generation',
+        );
+      }
+    }
+    return primaryRead.bytes;
+  }
+
+  Future<void> _verifyForRecovery(JournalDocument expected) async {
+    final File primary = _primaryFile;
+    if (await _exists(primary.path)) {
+      throw const JournalCorruptedException(
+        'a primary appeared during recovery',
+      );
+    }
+    final File backup = _backupFile;
+    if (!await _exists(backup.path)) {
+      throw const JournalCorruptedException(
+        'the backup disappeared during recovery',
+      );
+    }
+    final _ReadDocument backupRead = await _readDocument(backup);
+    if (backupRead.document != expected) {
+      throw const JournalCorruptedException('backup changed during recovery');
+    }
+  }
+
+  Future<_ReadDocument> _readDocument(File file) async {
+    final List<int> bytes;
+    try {
+      bytes = await file.readAsBytes();
+    } on FileSystemException {
+      throw const JournalPersistenceException('could not read the journal');
+    }
+    try {
+      return _ReadDocument(JournalCodec.decode(bytes), bytes);
+    } on UnsupportedJournalVersionException {
+      rethrow;
+    } on JournalFormatException {
+      throw const JournalCorruptedException(
+        'journal file is not a valid generation',
+      );
+    }
+  }
+
+  Future<void> _commit(
+    List<int> bytes, {
+    required List<int>? backupSource,
+  }) async {
     try {
       await directory.create(recursive: true);
     } on FileSystemException {
@@ -342,6 +465,12 @@ final class FileJournalStore implements JournalStore {
     final File temp = _tempFile;
     final File backupTemp = _backupTempFile;
 
+    if (backupSource == null && await _exists(primary.path)) {
+      throw const JournalCorruptedException(
+        'a primary appeared before the journal could be committed',
+      );
+    }
+
     _fault(JournalWritePhase.beforeTempWrite);
     try {
       await temp.writeAsBytes(bytes, flush: true);
@@ -350,18 +479,10 @@ final class FileJournalStore implements JournalStore {
     }
     _fault(JournalWritePhase.afterTempWrite);
 
-    if (await _exists(primary.path)) {
+    if (backupSource != null) {
       _fault(JournalWritePhase.beforeBackupCopy);
-      final List<int> current;
       try {
-        current = await primary.readAsBytes();
-      } on FileSystemException {
-        throw const JournalPersistenceException(
-          'could not read the journal for backup',
-        );
-      }
-      try {
-        await backupTemp.writeAsBytes(current, flush: true);
+        await backupTemp.writeAsBytes(backupSource, flush: true);
       } on FileSystemException {
         throw const JournalPersistenceException(
           'could not write the journal backup',
@@ -402,6 +523,13 @@ final class FileJournalStore implements JournalStore {
       }
     }
   }
+}
+
+final class _ReadDocument {
+  const _ReadDocument(this.document, this.bytes);
+
+  final JournalDocument document;
+  final List<int> bytes;
 }
 
 sealed class _PrimaryRead {
