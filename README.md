@@ -41,6 +41,8 @@ workers, database storage and encryption.
   perform another destructive upstream read.
 - A journal that is running from a backup generation is read-only until an
   explicit journal recovery. No backup is restored automatically.
+- Cleanup never deletes unreferenced media. It reports those files for
+  reconciliation, because inventory alone cannot prove ownership.
 
 ## Development
 

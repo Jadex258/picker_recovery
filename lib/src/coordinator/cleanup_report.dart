@@ -16,6 +16,7 @@ final class CleanupReport {
     this.incompleteCopyCandidateIds = const <String>[],
     this.incompleteMediaEntries = 0,
     this.mediaCleanupFailedCandidateIds = const <String>[],
+    this.mediaCleanupRefusedCandidateIds = const <String>[],
     this.errors = const <String>[],
   });
 
@@ -33,8 +34,8 @@ final class CleanupReport {
 
   /// Committed media that no journal record references.
   ///
-  /// These may be the only copy of a lost file, so they are reported unless the
-  /// caller explicitly asks for deletion.
+  /// These may be the only copy of a lost file. They are always reported and
+  /// never deleted by cleanup; the caller reconciles them explicitly.
   final List<StoredMedia> unreferencedMedia;
 
   /// Outstanding candidates whose journaled media reference is missing.
@@ -46,8 +47,14 @@ final class CleanupReport {
   /// Temporary files or empty reservations under the media root.
   final int incompleteMediaEntries;
 
-  /// Resolved candidates whose owned media could not be deleted.
+  /// Resolved candidates whose owned media deletion failed.
   final List<String> mediaCleanupFailedCandidateIds;
+
+  /// Resolved candidates whose owned media was refused as untrusted.
+  ///
+  /// A refused reference is not retried blindly: the file was not verified as
+  /// package-owned.
+  final List<String> mediaCleanupRefusedCandidateIds;
 
   /// Fixed, sanitized failures encountered during the pass.
   final List<String> errors;

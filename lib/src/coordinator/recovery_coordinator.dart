@@ -215,11 +215,11 @@ final class RecoveryCoordinator {
   /// Accepts a candidate for one explicitly chosen request.
   ///
   /// [requestId] must be one of the candidate contexts. The resolution is
-  /// persisted before owned media is deleted.
+  /// persisted before owned media is deleted. Use [retain] to keep the media
+  /// instead.
   Future<ResolutionResult> accept(
     String candidateId, {
     required String requestId,
-    bool deleteMedia = true,
   }) => _serialized(() async {
     _checkNotClosed();
     await _ensureLoadedLocked();
@@ -277,15 +277,12 @@ final class RecoveryCoordinator {
       ),
     );
     _unpersistedCandidates.remove(candidateId);
-    return _cleanupResolvedMedia(resolved.media, deleteMedia);
+    return _deleteResolvedMedia(resolved.media);
   });
 
   /// Rejects a candidate. Owned media is deleted after the decision is
-  /// persisted.
-  Future<ResolutionResult> discard(
-    String candidateId, {
-    bool deleteMedia = true,
-  }) => _serialized(() async {
+  /// persisted. Use [retain] to keep the media instead.
+  Future<ResolutionResult> discard(String candidateId) => _serialized(() async {
     _checkNotClosed();
     await _ensureLoadedLocked();
     _requireWritableLocked();
@@ -335,7 +332,7 @@ final class RecoveryCoordinator {
       ),
     );
     _unpersistedCandidates.remove(candidateId);
-    return _cleanupResolvedMedia(resolved.media, deleteMedia);
+    return _deleteResolvedMedia(resolved.media);
   });
 
   /// Resolves a candidate without associating it and transfers its media to
@@ -423,18 +420,19 @@ final class RecoveryCoordinator {
   });
 
   /// Removes resolved tombstones past retention and optionally expired
-  /// requests or unreferenced media.
+  /// requests.
   ///
-  /// Destructive work never runs while the journal is degraded. Referenced
-  /// media is never deleted, and unreferenced media is reported unless the
-  /// caller explicitly asks for its deletion. Missing media and incomplete
-  /// copies are reported, never repaired.
+  /// Destructive work never runs while the journal is degraded. The journal
+  /// is reloaded before anything is deleted, so a stale snapshot cannot
+  /// authorize deletion. Referenced media is never deleted. Unreferenced media
+  /// is reported for reconciliation and is never removed by this method.
+  /// Missing media and incomplete copies are reported, never repaired.
   Future<CleanupReport> cleanup({
     bool deleteExpiredRequests = false,
-    bool deleteUnreferencedMedia = false,
   }) => _serialized(() async {
     _checkNotClosed();
-    await _ensureLoadedLocked();
+    // The cached snapshot is not authority for destructive work.
+    await _loadLocked();
     final DateTime now = _clock().toUtc();
     final JournalSnapshot snapshot = _snapshot!;
     final bool writable = snapshot.canWrite;
@@ -450,10 +448,7 @@ final class RecoveryCoordinator {
       errors.add('the media inventory could not be read');
     }
 
-    for (final CandidateRecord candidate in state.candidates) {
-      if (candidate.resolution != CandidateResolution.unresolved) {
-        continue;
-      }
+    for (final CandidateRecord candidate in _outstandingRecords(state)) {
       final StoredMedia? media = candidate.media;
       if (candidate.copyState == CopyState.complete && media != null) {
         try {
@@ -472,6 +467,11 @@ final class RecoveryCoordinator {
     if (inventory != null) {
       final Set<String> referenced = <String>{
         for (final CandidateRecord candidate in state.candidates)
+          if (candidate.media != null) candidate.media!.relativePath,
+        // A complete copy held only by an unpersisted record is still a
+        // reference this process knows about. A later read cannot prove it is
+        // safe to delete.
+        for (final CandidateRecord candidate in _unpersistedCandidates.values)
           if (candidate.media != null) candidate.media!.relativePath,
       };
       unreferenced = <StoredMedia>[
@@ -495,26 +495,10 @@ final class RecoveryCoordinator {
     }
 
     int removedMedia = 0;
-    if (deleteUnreferencedMedia && inventory != null) {
-      final List<StoredMedia> kept = <StoredMedia>[];
-      for (final StoredMedia media in unreferenced) {
-        try {
-          final MediaCleanupResult result = await _mediaStore.delete(media);
-          if (result.isDeleted) {
-            removedMedia++;
-          } else if (!result.isComplete) {
-            kept.add(media);
-          }
-        } on MediaException {
-          kept.add(media);
-        }
-      }
-      unreferenced = kept;
-    }
-
     final List<CandidateRecord> keptCandidates = <CandidateRecord>[];
     final List<String> removedCandidates = <String>[];
     final List<String> failedCandidates = <String>[];
+    final List<String> refusedCandidates = <String>[];
     for (final CandidateRecord candidate in state.candidates) {
       if (candidate.resolution == CandidateResolution.unresolved) {
         keptCandidates.add(candidate);
@@ -523,6 +507,7 @@ final class RecoveryCoordinator {
       final DateTime resolvedAt = candidate.resolvedAt!;
       final bool expired = !now.isBefore(resolvedAt.add(resolvedRetention));
       bool mediaComplete = true;
+      bool mediaRefused = false;
       final StoredMedia? media = candidate.media;
       if (media != null &&
           candidate.resolution != CandidateResolution.retained) {
@@ -532,11 +517,16 @@ final class RecoveryCoordinator {
             removedMedia++;
           }
           mediaComplete = result.isComplete;
+          mediaRefused = result.outcome == MediaCleanupOutcome.refused;
         } on MediaException {
           mediaComplete = false;
         }
         if (!mediaComplete) {
-          failedCandidates.add(candidate.id);
+          if (mediaRefused) {
+            refusedCandidates.add(candidate.id);
+          } else {
+            failedCandidates.add(candidate.id);
+          }
         }
       }
       if (expired && mediaComplete) {
@@ -619,6 +609,9 @@ final class RecoveryCoordinator {
       incompleteMediaEntries: inventory?.incomplete ?? 0,
       mediaCleanupFailedCandidateIds: List<String>.unmodifiable(
         failedCandidates,
+      ),
+      mediaCleanupRefusedCandidateIds: List<String>.unmodifiable(
+        refusedCandidates,
       ),
       errors: List<String>.unmodifiable(errors),
     );
@@ -1031,12 +1024,9 @@ final class RecoveryCoordinator {
     }
   }
 
-  Future<ResolutionResult> _cleanupResolvedMedia(
-    StoredMedia? media,
-    bool deleteMedia,
-  ) async {
-    if (!deleteMedia || media == null) {
-      return ResolutionResult(ResolutionStatus.resolved, media: media);
+  Future<ResolutionResult> _deleteResolvedMedia(StoredMedia? media) async {
+    if (media == null) {
+      return const ResolutionResult(ResolutionStatus.resolved);
     }
     try {
       final MediaCleanupResult result = await _mediaStore.delete(media);

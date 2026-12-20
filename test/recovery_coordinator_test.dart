@@ -121,6 +121,13 @@ Future<StoredMedia> seedMedia(
   return harness.media.copyFrom(source.path);
 }
 
+File mediaFile(CoordinatorHarness harness, StoredMedia media) => File(
+  joinPath(
+    harness.mediaRoot.path,
+    media.relativePath.replaceAll('/', Platform.pathSeparator),
+  ),
+);
+
 void main() {
   group('initialization', () {
     test('a fresh root loads empty without creating a journal file', () async {
@@ -919,28 +926,6 @@ void main() {
       expect(harness.recordingMedia!.deleteCalls, 1);
     });
 
-    test('accept without deletion keeps owned media', () async {
-      final CoordinatorHarness harness = await CoordinatorHarness.create();
-      addTearDown(harness.dispose);
-      final StoredMedia media = await seedMedia(harness);
-      final RequestRecord request = pendingRequest('req_a');
-      await harness.seed(
-        requests: <RequestRecord>[request],
-        candidates: <CandidateRecord>[candidateFor(request, media: media)],
-      );
-      await harness.restart();
-
-      final ResolutionResult result = await harness.coordinator.accept(
-        'cand_a',
-        requestId: 'req_a',
-        deleteMedia: false,
-      );
-
-      expect(result.status, ResolutionStatus.resolved);
-      expect(result.media, media);
-      expect((await harness.inventory()).committed, contains(media));
-    });
-
     test('a media cleanup failure keeps the decision and the media', () async {
       final CoordinatorHarness harness = await CoordinatorHarness.create(
         wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
@@ -1281,22 +1266,17 @@ void main() {
       expect((await harness.inventory()).committed, contains(media));
     });
 
-    test('reports unreferenced media and deletes it only on request', () async {
+    test('reports unreferenced media without deleting it', () async {
       final CoordinatorHarness harness = await CoordinatorHarness.create();
       addTearDown(harness.dispose);
       final StoredMedia media = await seedMedia(harness);
 
       final CleanupReport first = await harness.coordinator.cleanup();
+      final CleanupReport second = await harness.coordinator.cleanup();
 
       expect(first.unreferencedMedia, contains(media));
+      expect(second.unreferencedMedia, contains(media));
       expect((await harness.inventory()).committed, contains(media));
-
-      final CleanupReport second = await harness.coordinator.cleanup(
-        deleteUnreferencedMedia: true,
-      );
-
-      expect(second.removedMediaCount, 1);
-      expect((await harness.inventory()).committed, isEmpty);
     });
 
     test('never deletes referenced media', () async {
@@ -1957,29 +1937,257 @@ void main() {
       );
     });
 
+    test('unreferenced media is never passed to the media store', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+
+      final CleanupReport report = await harness.coordinator.cleanup();
+
+      expect(report.unreferencedMedia, contains(media));
+      expect(harness.recordingMedia!.deleteCalls, 0);
+      expect((await harness.inventory()).committed, contains(media));
+    });
+  });
+
+  group('media ownership across cleanup and restart', () {
     test(
-      'unreferenced media is kept when deletion is refused or fails',
+      'retained media survives tombstone expiry and later cleanups',
       () async {
+        final DateTime now = DateTime.utc(2026, 12, 20, 12);
         final CoordinatorHarness harness = await CoordinatorHarness.create(
-          wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+          now: now,
         );
         addTearDown(harness.dispose);
-        final StoredMedia media = await seedMedia(harness);
-
-        harness.recordingMedia!.forcedDeleteOutcome =
-            MediaCleanupOutcome.refused;
-        final CleanupReport refused = await harness.coordinator.cleanup(
-          deleteUnreferencedMedia: true,
+        final StoredMedia media = await seedMedia(
+          harness,
+          bytes: <int>[9, 8, 7, 6],
         );
-        expect(refused.unreferencedMedia, contains(media));
-
-        harness.recordingMedia!.forcedDeleteOutcome = null;
-        harness.recordingMedia!.deleteError = const MediaPersistenceException();
-        final CleanupReport failed = await harness.coordinator.cleanup(
-          deleteUnreferencedMedia: true,
+        await harness.seed(
+          candidates: <CandidateRecord>[
+            CandidateRecord(
+              id: 'cand_retained',
+              recoveredAt: now.subtract(const Duration(days: 9)),
+              outcome: CandidateOutcome.orphaned,
+              copyState: CopyState.complete,
+              media: media,
+              resolution: CandidateResolution.retained,
+              resolvedAt: now.subtract(const Duration(days: 8)),
+            ),
+          ],
         );
-        expect(failed.unreferencedMedia, contains(media));
+        await harness.restart();
+
+        final CleanupReport first = await harness.coordinator.cleanup();
+        expect(first.removedCandidateIds, <String>['cand_retained']);
+        expect(await mediaFile(harness, media).readAsBytes(), <int>[
+          9,
+          8,
+          7,
+          6,
+        ]);
+
+        await harness.restart();
+        final CleanupReport second = await harness.coordinator.cleanup();
+        final CleanupReport third = await harness.coordinator.cleanup();
+        expect(second.unreferencedMedia, contains(media));
+        expect(third.unreferencedMedia, contains(media));
+        expect(await mediaFile(harness, media).readAsBytes(), <int>[
+          9,
+          8,
+          7,
+          6,
+        ]);
+
+        await harness.restart();
+        expect(await mediaFile(harness, media).readAsBytes(), <int>[
+          9,
+          8,
+          7,
+          6,
+        ]);
       },
     );
+
+    test('unpersisted append media is referenced before restart', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        journalFaults: throwOnUpdate(0),
+      );
+      addTearDown(harness.dispose);
+      final File source = await harness.source('photo.jpg');
+      harness.adapter.lostResults.add(lostImage(source.path));
+
+      final RecoveryReport report = await harness.coordinator.recoverLostData();
+      final StoredMedia media = report.newCandidates.single.media!;
+
+      final CleanupReport before = await harness.coordinator.cleanup();
+      expect(before.unreferencedMedia, isNot(contains(media)));
+      expect(
+        await mediaFile(harness, media).readAsBytes(),
+        await source.readAsBytes(),
+      );
+
+      await harness.restart();
+      final CleanupReport after = await harness.coordinator.cleanup();
+      expect(after.unreferencedMedia, contains(media));
+      expect(
+        await mediaFile(harness, media).readAsBytes(),
+        await source.readAsBytes(),
+      );
+    });
+
+    test('unpersisted replace media is referenced before restart', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        journalFaults: throwOnUpdate(1),
+      );
+      addTearDown(harness.dispose);
+      final File source = await harness.source('photo.jpg');
+      harness.adapter.lostResults.add(lostImage(source.path));
+
+      final RecoveryReport report = await harness.coordinator.recoverLostData();
+      final StoredMedia media = report.newCandidates.single.media!;
+      final String candidateId = report.newCandidates.single.id;
+
+      final CleanupReport before = await harness.coordinator.cleanup();
+      expect(before.unreferencedMedia, isNot(contains(media)));
+      expect(
+        await mediaFile(harness, media).readAsBytes(),
+        await source.readAsBytes(),
+      );
+
+      await harness.restart();
+      final CleanupReport after = await harness.coordinator.cleanup();
+      expect(after.unreferencedMedia, contains(media));
+      expect(after.incompleteCopyCandidateIds, contains(candidateId));
+      expect(
+        await mediaFile(harness, media).readAsBytes(),
+        await source.readAsBytes(),
+      );
+    });
+
+    test(
+      'a commit fault before the reference is reported, not attached',
+      () async {
+        final CoordinatorHarness harness = await CoordinatorHarness.create(
+          mediaFaults: throwOnMediaPhase(MediaPhase.afterCommit),
+        );
+        addTearDown(harness.dispose);
+        final File source = await harness.source('photo.jpg');
+        harness.adapter.lostResults.add(lostImage(source.path));
+
+        final RecoveryReport report = await harness.coordinator
+            .recoverLostData();
+        expect(report.newCandidates.single.media, isNull);
+
+        final CleanupReport cleanup = await harness.coordinator.cleanup();
+        expect(cleanup.unreferencedMedia, hasLength(1));
+        final StoredMedia orphan = cleanup.unreferencedMedia.single;
+        expect(
+          await mediaFile(harness, orphan).readAsBytes(),
+          await source.readAsBytes(),
+        );
+        expect((await harness.readJournal()).candidates.single.media, isNull);
+      },
+    );
+
+    test('retain is the keep operation across cleanup and expiry', () async {
+      final DateTime now = DateTime.utc(2026, 12, 20, 12);
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        now: now,
+      );
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
+      await harness.restart();
+
+      final ResolutionResult result = await harness.coordinator.retain(
+        'cand_a',
+      );
+      expect(result.media, media);
+      expect(await mediaFile(harness, media).exists(), isTrue);
+
+      await harness.coordinator.cleanup();
+      expect(await mediaFile(harness, media).exists(), isTrue);
+
+      harness.clock.advance(const Duration(days: 8));
+      await harness.restart();
+      await harness.coordinator.cleanup();
+      expect(await mediaFile(harness, media).exists(), isTrue);
+    });
+
+    test('a failed resolution cleanup is retried once by cleanup', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
+      await harness.restart(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      harness.recordingMedia!.forcedDeleteOutcome = MediaCleanupOutcome.failed;
+
+      final ResolutionResult first = await harness.coordinator.accept(
+        'cand_a',
+        requestId: 'req_a',
+      );
+      expect(first.status, ResolutionStatus.mediaCleanupFailed);
+      expect(harness.recordingMedia!.deleteCalls, 1);
+
+      final ResolutionResult repeated = await harness.coordinator.accept(
+        'cand_a',
+        requestId: 'req_a',
+      );
+      expect(repeated.status, ResolutionStatus.alreadyResolved);
+      expect(harness.recordingMedia!.deleteCalls, 1);
+
+      harness.recordingMedia!.forcedDeleteOutcome = null;
+      final CleanupReport retried = await harness.coordinator.cleanup();
+      expect(retried.removedMediaCount, 1);
+      expect((await harness.inventory()).committed, isEmpty);
+
+      final CleanupReport idle = await harness.coordinator.cleanup();
+      expect(idle.removedMediaCount, 0);
+    });
+
+    test('a refused cleanup is reported separately from a failure', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      await harness.seed(
+        candidates: <CandidateRecord>[
+          CandidateRecord(
+            id: 'cand_resolved',
+            recoveredAt: DateTime.utc(2026, 12, 20, 12),
+            outcome: CandidateOutcome.orphaned,
+            copyState: CopyState.complete,
+            media: media,
+            resolution: CandidateResolution.discarded,
+            resolvedAt: DateTime.utc(2026, 12, 20, 12, 30),
+          ),
+        ],
+      );
+      await harness.restart(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      harness.recordingMedia!.forcedDeleteOutcome = MediaCleanupOutcome.refused;
+
+      final CleanupReport report = await harness.coordinator.cleanup();
+
+      expect(report.mediaCleanupRefusedCandidateIds, <String>['cand_resolved']);
+      expect(report.mediaCleanupFailedCandidateIds, isEmpty);
+    });
   });
 }
