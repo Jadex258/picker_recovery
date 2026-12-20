@@ -7,6 +7,7 @@ import 'adapter/image_picker_adapter.dart';
 import 'coordinator/cleanup_report.dart';
 import 'coordinator/recovery_coordinator.dart';
 import 'coordinator/recovery_report.dart';
+import 'exceptions.dart';
 import 'media.dart';
 import 'pick_context.dart';
 import 'pick_outcome.dart';
@@ -20,9 +21,13 @@ String _joinPath(String base, String name) =>
 /// destroyed the host process before the result reached the app.
 ///
 /// One instance owns one private root. Create it, call [initialize] once, then
-/// use the operations below. A recovered payload is always a candidate: the
-/// upstream API carries no request identity, so the application must check the
-/// current account and draft and ask the user before calling [accept].
+/// use the operations below. One application process must own the picker
+/// exclusively: do not use `image_picker` directly, or a second recovery
+/// owner, even with a different root. Android keeps a single destructive
+/// lost-data slot shared by every picker call in the process. A recovered
+/// payload is always a candidate: the upstream API carries no request
+/// identity, so the application must check the current account and draft and
+/// ask the user before calling [accept].
 ///
 /// Recovery is Android only. Elsewhere an ordinary [pickImage] still works
 /// through `image_picker`, but [recoverLostData] reports that upstream is
@@ -79,8 +84,11 @@ final class PickerRecovery {
 
   /// Opens the journal and media stores. Safe to call repeatedly.
   ///
-  /// This never launches the picker and never reads lost data. Throws a typed
-  /// exception when the journal is unsupported or corrupt.
+  /// This never launches the picker and never reads lost data. Throws
+  /// [RecoveryStorageException] when stored state is unsupported, corrupted
+  /// or unavailable. A degraded backup generation loads read-only instead;
+  /// [recoverJournalFromBackup] is the explicit repair. Original files are
+  /// preserved.
   Future<void> initialize() {
     if (_closed) {
       throw StateError('picker recovery is closed');
@@ -106,7 +114,19 @@ final class PickerRecovery {
   Future<void> _open() async {
     Directory? root = _directory;
     if (root == null) {
-      final Directory support = await getApplicationSupportDirectory();
+      final Directory support;
+      try {
+        support = await getApplicationSupportDirectory();
+      } catch (error) {
+        // A missing plugin or a failed platform call is a storage failure.
+        // Programming errors are not masked.
+        if (error is Error) {
+          rethrow;
+        }
+        throw const RecoveryStorageException(
+          RecoveryStorageFailure.unavailable,
+        );
+      }
       root = Directory(_joinPath(support.path, 'picker_recovery'));
       _directory = root;
     }
@@ -152,18 +172,22 @@ final class PickerRecovery {
   /// read.
   Future<RecoveryReport> recoverLostData() async => _ready.recoverLostData();
 
-  /// Reads durable outstanding state without touching upstream.
+  /// Reads outstanding state without touching upstream.
   ///
   /// Use this after [initialize] to show what survived a restart. It never
-  /// consumes a picker result.
+  /// consumes a picker result. The report is built from durable journal
+  /// records plus a candidate that exists only in this process because a
+  /// journal write failed; it never performs a new upstream read.
   Future<RecoveryReport> inspectOutstanding() async => _ready.inspect();
 
   /// Returns the bytes of one verified package-owned recovered file.
   ///
-  /// [media] must be a durable reference from a report or a resolution result.
-  /// Invalid layouts, traversal, symbolic-link escapes, missing files and
-  /// references from another store are rejected with a typed exception. The
-  /// bytes are a copy; the package file is unchanged.
+  /// [media] must be a durable reference that was issued by this recovery
+  /// owner, for example from [inspectOutstanding], [recoverLostData] or
+  /// [retain]. A reference constructed from a path and length alone, or one
+  /// issued by another root, is rejected with [MediaAccessException]. Invalid
+  /// layouts, traversal, symbolic-link escapes and missing files are rejected
+  /// the same way. The bytes are a copy; the package file is unchanged.
   Future<Uint8List> readMedia(StoredMedia media) async =>
       _ready.readMedia(media);
 
@@ -171,10 +195,18 @@ final class PickerRecovery {
   ///
   /// Check the account and draft first and confirm the association with the
   /// user: a context is only a candidate. The decision is persisted before the
-  /// package copy is deleted. Save what you need or call [retain] first.
+  /// package copy is deleted, so save what you need before calling this.
+  ///
+  /// [accept] and [retain] are mutually exclusive terminal decisions. If the
+  /// application wants to keep the file, call [retain] instead; it transfers
+  /// the media without associating it. [discard] is the explicit rejection.
   ///
   /// Returns [ResolutionStatus.mediaUnavailable] without changing anything
   /// when the candidate has no complete, readable durable copy.
+  ///
+  /// The copy is checked with a bounded read probe before the decision. That
+  /// proves readability at decision time; it does not lock the file against
+  /// another process outside the single-owner rule.
   Future<ResolutionResult> accept(
     String candidateId, {
     required String requestId,
@@ -184,6 +216,7 @@ final class PickerRecovery {
   /// decision.
   ///
   /// Use this for a candidate the user did not pick or that cannot be used.
+  /// It still resolves a candidate whose copy is incomplete or unreadable.
   /// [retain] is the keep operation.
   Future<ResolutionResult> discard(String candidateId) async =>
       _ready.discard(candidateId);
@@ -191,9 +224,15 @@ final class PickerRecovery {
   /// Transfers a candidate's media to the caller without associating it.
   ///
   /// This is the only keep operation. The returned media is caller-owned and
-  /// the package never deletes it. Returns
-  /// [ResolutionStatus.mediaUnavailable] when no complete, readable copy
-  /// exists.
+  /// the package never deletes it. [accept] and [retain] are mutually
+  /// exclusive terminal decisions.
+  ///
+  /// Retaining does not close the correlated request. A pending request stays
+  /// pending until [accept], [discard] or [abandon] resolves or closes it.
+  ///
+  /// Returns [ResolutionStatus.mediaUnavailable] when no complete, readable
+  /// copy exists. The check is a bounded read probe before the decision, not a
+  /// lock on the file.
   Future<ResolutionResult> retain(String candidateId) async =>
       _ready.retain(candidateId);
 

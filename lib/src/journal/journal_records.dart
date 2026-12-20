@@ -258,14 +258,18 @@ final class CandidateRecord {
   bool get isResolved => resolution != CandidateResolution.unresolved;
 
   /// Rebuilds the domain view, revalidating every invariant.
-  RecoveredCandidate toRecoveredCandidate() => RecoveredCandidate(
-    id: id,
-    recoveredAt: recoveredAt,
-    outcome: outcome,
-    candidateContexts: contexts,
-    media: media,
-    copyState: copyState,
-  );
+  ///
+  /// [media] optionally replaces the journal reference, for example with a
+  /// reference bound to the owning media store.
+  RecoveredCandidate toRecoveredCandidate({StoredMedia? media}) =>
+      RecoveredCandidate(
+        id: id,
+        recoveredAt: recoveredAt,
+        outcome: outcome,
+        candidateContexts: contexts,
+        media: media ?? this.media,
+        copyState: copyState,
+      );
 
   @override
   bool operator ==(Object other) =>

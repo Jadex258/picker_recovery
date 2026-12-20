@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:image_picker_platform_interface/image_picker_platform_interface.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
@@ -49,6 +51,14 @@ final class FakePathProviderPlatform extends PathProviderPlatform {
 
   @override
   Future<String?> getApplicationSupportPath() async => supportPath;
+}
+
+/// A platform whose application support directory cannot be resolved.
+final class FailingPathProviderPlatform extends PathProviderPlatform {
+  @override
+  Future<String?> getApplicationSupportPath() async {
+    throw MissingPluginException('no path provider');
+  }
 }
 
 void main() {
@@ -101,6 +111,31 @@ void main() {
     );
     await file.writeAsBytes(bytes, flush: true);
     return file;
+  }
+
+  /// Finds journal documents by content, never by an internal path.
+  Future<List<File>> findJournals(Directory root) async {
+    final List<File> journals = <File>[];
+    await for (final FileSystemEntity entity in root.list(
+      recursive: true,
+      followLinks: false,
+    )) {
+      if (entity is! File) {
+        continue;
+      }
+      try {
+        final Object? json = jsonDecode(await entity.readAsString());
+        if (json is Map<String, Object?> && json.containsKey('schemaVersion')) {
+          journals.add(entity);
+        }
+      } on FormatException {
+        continue;
+      }
+    }
+    if (journals.isEmpty) {
+      throw StateError('journal file not found');
+    }
+    return journals;
   }
 
   /// Simulates a process death during a pick, then opens the next process.
@@ -439,5 +474,116 @@ void main() {
 
     await expectLater(recovery.recoverLostData(), throwsA(isA<StateError>()));
     expect(fake.lostCalls, 0);
+  });
+
+  test('a constructed reference is not a read handle', () async {
+    final Directory root = await privateRoot();
+    final Uint8List bytes = fixtureBytes(32);
+    final File source = await sourceFile(bytes);
+    final PickerRecovery current = await restartWithPendingPick(root);
+    fake.lostResult = LostDataResponse(
+      files: <XFile>[XFile(source.path)],
+      type: RetrieveType.image,
+    );
+    final RecoveryReport report = await current.recoverLostData();
+    final StoredMedia issued = report.outstanding.single.media!;
+    final StoredMedia constructed = StoredMedia(
+      relativePath: issued.relativePath,
+      length: issued.length,
+    );
+
+    await expectLater(
+      current.readMedia(constructed),
+      throwsA(isA<MediaAccessException>()),
+    );
+  });
+
+  test('a path provider failure is a public storage error', () async {
+    final PathProviderPlatform original = PathProviderPlatform.instance;
+    PathProviderPlatform.instance = FailingPathProviderPlatform();
+    addTearDown(() {
+      PathProviderPlatform.instance = original;
+    });
+    final PickerRecovery recovery = PickerRecovery();
+    addTearDown(recovery.close);
+
+    await expectLater(
+      recovery.initialize(),
+      throwsA(
+        isA<RecoveryStorageException>().having(
+          (RecoveryStorageException error) => error.reason,
+          'reason',
+          RecoveryStorageFailure.unavailable,
+        ),
+      ),
+    );
+  });
+
+  test('a future journal version is a public storage error', () async {
+    final Directory root = await privateRoot();
+    final PickerRecovery setup = PickerRecovery(directory: root);
+    await setup.initialize();
+    await setup.pickImage(
+      source: PickSource.camera,
+      context: PickContext(key: 'draft-4/photo'),
+    );
+    await setup.close();
+    final File journal = (await findJournals(root)).first;
+    final Map<String, Object?> json =
+        jsonDecode(await journal.readAsString()) as Map<String, Object?>;
+    json['schemaVersion'] = 99;
+    await journal.writeAsString(jsonEncode(json));
+
+    final PickerRecovery recovery = PickerRecovery(directory: root);
+    addTearDown(recovery.close);
+
+    await expectLater(
+      recovery.initialize(),
+      throwsA(
+        isA<RecoveryStorageException>().having(
+          (RecoveryStorageException error) => error.reason,
+          'reason',
+          RecoveryStorageFailure.unsupportedVersion,
+        ),
+      ),
+    );
+    // The future document is preserved.
+    expect(
+      (jsonDecode(await journal.readAsString())
+          as Map<String, Object?>)['schemaVersion'],
+      99,
+    );
+  });
+
+  test('a corrupt journal is a public storage error', () async {
+    final Directory root = await privateRoot();
+    final PickerRecovery setup = PickerRecovery(directory: root);
+    await setup.initialize();
+    await setup.pickImage(
+      source: PickSource.camera,
+      context: PickContext(key: 'draft-5/photo'),
+    );
+    await setup.close();
+    final List<File> journals = await findJournals(root);
+    for (final File journal in journals) {
+      await journal.writeAsString('{broken');
+    }
+
+    final PickerRecovery recovery = PickerRecovery(directory: root);
+    addTearDown(recovery.close);
+
+    await expectLater(
+      recovery.initialize(),
+      throwsA(
+        isA<RecoveryStorageException>().having(
+          (RecoveryStorageException error) => error.reason,
+          'reason',
+          RecoveryStorageFailure.corrupted,
+        ),
+      ),
+    );
+    for (final File journal in journals) {
+      expect(await journal.readAsString(), '{broken');
+    }
   });
 }

@@ -28,5 +28,12 @@
 - `accept` and `retain` now require a complete, readable durable copy and
   return the new `ResolutionStatus.mediaUnavailable` otherwise. `discard`
   remains available, and repeated resolutions stay idempotent.
+- Media read references are bound to the durable identity of the media root.
+  A reference issued by one root is refused by another, and a path and length
+  constructed by the caller are metadata, not a read handle.
+- `initialize`, explicit backup recovery and every call that reloads state
+  report `RecoveryStorageException` with an unsupported-version, corrupted or
+  unavailable reason instead of leaking internal journal exceptions. Original
+  files are preserved.
 - Dependencies: `image_picker` for picking and lost data, `path_provider` for
   the default app-private storage root.

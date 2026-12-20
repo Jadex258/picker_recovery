@@ -18,6 +18,9 @@ const String kMediaFileSuffix = '.media';
 /// Suffix of a temporary media copy.
 const String kMediaTempFileSuffix = '.part';
 
+/// Name of the durable owner identity file at the media root.
+const String kMediaOwnerFileName = 'owner.id';
+
 /// Default maximum bytes read or written per chunk during a copy.
 const int kMediaCopyChunkSize = 64 * 1024;
 
@@ -70,6 +73,12 @@ enum MediaPhase {
 
   /// Before a verified file is deleted.
   beforeDelete,
+
+  /// Before a verified file is opened for reading.
+  beforeRead,
+
+  /// After a bounded read probe succeeded.
+  afterRead,
 }
 
 /// Receives media protocol boundaries. Tests throw to simulate an interruption.
@@ -110,12 +119,21 @@ typedef MediaTempWriterFactory = Future<MediaTempWriter> Function(File file);
 /// | --- | --- |
 /// | `objects/<32 hex>.media` | Committed media |
 /// | `incoming/<32 hex>.part` | Temporary copy |
+/// | `owner.id` | Durable identity of this root, 32 lowercase hex |
 ///
 /// A committed file is written as a zero-length reservation, then replaced by
 /// the flushed temporary file. The reservation therefore makes the final name
 /// exclusive without ever truncating an existing file. A zero-length
 /// package-named file is an incomplete reservation, never valid media: an
 /// empty source is rejected.
+///
+/// The owner identity binds read references to this root. It is an identity,
+/// not a secret or an authentication proof: two roots can hold the same
+/// relative path and length, and a reference issued by one is refused by the
+/// other. Preserve `owner.id` with the root and never copy it to another root;
+/// replacing it re-identifies the root and invalidates earlier references.
+/// A caller that persists a reference persists caller data, which the package
+/// cannot authenticate.
 ///
 /// Single owner: one store instance per root. Operations on that instance are
 /// serialized, but there is no cross-process or cross-isolate lock. The media
@@ -181,6 +199,7 @@ final class FileMediaStore implements MediaStore {
 
   final Random _random = Random.secure();
   Future<void> _tail = Future<void>.value();
+  String? _ownerId;
   bool _closed = false;
 
   static final RegExp _objectIdPattern = RegExp(r'^[0-9a-f]{32}$');
@@ -268,6 +287,7 @@ final class FileMediaStore implements MediaStore {
           return StoredMedia(
             relativePath: reserved.relativePath,
             length: copied,
+            ownerId: await _ensureOwnerId(),
           );
         } finally {
           if (!committed) {
@@ -331,10 +351,35 @@ final class FileMediaStore implements MediaStore {
   });
 
   @override
+  Future<bool> canRead(StoredMedia media) => _serialized(() async {
+    _checkOpen();
+    final _MediaLayout? layout = _layoutOf(media);
+    if (layout == null) {
+      throw const MediaReferenceException();
+    }
+    if (media.ownerId != await _ensureOwnerId()) {
+      throw const MediaReferenceException();
+    }
+    final _MediaState state = await _inspect(media, layout);
+    switch (state) {
+      case _MediaMissing():
+        return false;
+      case _MediaRefused():
+      case _MediaUnreadable():
+        throw const MediaReferenceException();
+      case _MediaValid(:final File file):
+        return _probeReadable(file);
+    }
+  });
+
+  @override
   Future<Uint8List> read(StoredMedia media) => _serialized(() async {
     _checkOpen();
     final _MediaLayout? layout = _layoutOf(media);
     if (layout == null) {
+      throw const MediaReferenceException();
+    }
+    if (media.ownerId != await _ensureOwnerId()) {
       throw const MediaReferenceException();
     }
     final _MediaState state = await _inspect(media, layout);
@@ -344,12 +389,14 @@ final class FileMediaStore implements MediaStore {
       case _MediaUnreadable():
         throw const MediaReferenceException();
       case _MediaValid(:final File file):
+        _fault(MediaPhase.beforeRead);
         final Uint8List bytes;
         try {
           bytes = await file.readAsBytes();
         } on FileSystemException {
           throw const MediaReferenceException();
         }
+        _fault(MediaPhase.afterRead);
         // The length was checked before reading; a concurrent writer outside
         // the single-owner rule could still change the file in between.
         if (bytes.length != media.length) {
@@ -358,6 +405,88 @@ final class FileMediaStore implements MediaStore {
         return bytes;
     }
   });
+
+  @override
+  Future<String> ownershipId() => _serialized(() async {
+    _checkOpen();
+    return _ensureOwnerId();
+  });
+
+  /// Reads one byte to prove read access without allocating the whole file.
+  Future<bool> _probeReadable(File file) async {
+    RandomAccessFile? handle;
+    try {
+      _fault(MediaPhase.beforeRead);
+      handle = await file.open(mode: FileMode.read);
+      final List<int> probe = await handle.read(1);
+      _fault(MediaPhase.afterRead);
+      return probe.isNotEmpty;
+    } on FileSystemException {
+      return false;
+    } finally {
+      try {
+        await handle?.close();
+      } on FileSystemException {
+        // A failed close does not turn a proven read into a failure.
+      }
+    }
+  }
+
+  /// Creates or validates only the root directory for the owner identity.
+  ///
+  /// It deliberately does not touch the owned subdirectories: a damaged
+  /// `objects` entry must still be reported by the media operation itself.
+  Future<void> _ensureOwnerRoot() async {
+    final FileSystemEntityType type = await FileSystemEntity.type(
+      directory.path,
+      followLinks: false,
+    );
+    if (type == FileSystemEntityType.notFound) {
+      try {
+        await directory.create(recursive: true);
+      } on FileSystemException {
+        throw const MediaPersistenceException();
+      }
+    } else if (type != FileSystemEntityType.directory) {
+      throw const MediaRootException();
+    }
+  }
+
+  /// Loads or creates the durable identity of this root.
+  Future<String> _ensureOwnerId() async {
+    final String? cached = _ownerId;
+    if (cached != null) {
+      return cached;
+    }
+    await _ensureOwnerRoot();
+    final File file = File(_join(directory.path, kMediaOwnerFileName));
+    final FileSystemEntityType type = await FileSystemEntity.type(
+      file.path,
+      followLinks: false,
+    );
+    String? id;
+    if (type == FileSystemEntityType.notFound) {
+      id = _randomId();
+      try {
+        await file.writeAsString(id, flush: true);
+      } on FileSystemException {
+        throw const MediaPersistenceException();
+      }
+    } else if (type == FileSystemEntityType.file) {
+      try {
+        id = (await file.readAsString()).trim();
+      } on FileSystemException {
+        throw const MediaRootException();
+      }
+    } else {
+      throw const MediaRootException();
+    }
+    if (!_objectIdPattern.hasMatch(id)) {
+      throw const MediaRootException();
+    }
+    _ownerId = id;
+    return id;
+  }
 
   @override
   Future<MediaInventory> inventory() => _serialized(() async {

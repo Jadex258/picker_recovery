@@ -53,6 +53,50 @@ void main() {
       );
     });
 
+    test('accepts an owner identity and rejects a malformed one', () {
+      const String owner = '0123456789abcdef0123456789abcdef';
+      final StoredMedia owned = StoredMedia(
+        relativePath: 'objects/one.media',
+        length: 1,
+        ownerId: owner,
+      );
+      expect(owned.ownerId, owner);
+      for (final String invalid in <String>[
+        '',
+        'ABCDEF',
+        '0123456789abcdef0123456789abcdeg',
+        '0123456789abcdef0123456789abcde',
+        '0123456789abcdef0123456789abcdef0',
+      ]) {
+        expect(
+          () => StoredMedia(
+            relativePath: 'objects/one.media',
+            length: 1,
+            ownerId: invalid,
+          ),
+          throwsArgumentError,
+          reason: invalid,
+        );
+      }
+    });
+
+    test('the owner identity is not part of equality or toString', () {
+      const String owner = '0123456789abcdef0123456789abcdef';
+      final StoredMedia plain = StoredMedia(
+        relativePath: 'objects/one.media',
+        length: 1,
+      );
+      final StoredMedia owned = StoredMedia(
+        relativePath: 'objects/one.media',
+        length: 1,
+        ownerId: owner,
+      );
+
+      expect(owned, plain);
+      expect(owned.hashCode, plain.hashCode);
+      expect(owned.toString(), isNot(contains(owner)));
+    });
+
     test('compares by value', () {
       expect(
         StoredMedia(relativePath: 'a.jpg', length: 1),

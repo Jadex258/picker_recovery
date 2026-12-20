@@ -120,13 +120,30 @@ abstract interface class MediaStore {
   /// when the reference is not owned by this store.
   Future<bool> exists(StoredMedia media);
 
+  /// Whether [media] is a verified package-owned file that can actually be
+  /// read.
+  ///
+  /// This is stronger than [exists]: it opens the file and reads a bounded
+  /// probe, so a correct-length file with denied read access is not accepted.
+  /// It never allocates the whole file. A missing or unreadable file returns
+  /// false; an untrusted reference throws [MediaReferenceException].
+  Future<bool> canRead(StoredMedia media);
+
   /// Reads the bytes of one verified package-owned file.
   ///
   /// The reference is validated exactly like [exists]: it must name a regular
   /// file inside this store's layout, reached without leaving the media root,
-  /// with the recorded length. A missing file, a symbolic link, an unrelated
-  /// reference or a length mismatch throws [MediaReferenceException].
+  /// with the recorded length. It must also carry this store's [ownershipId].
+  /// A missing file, a symbolic link, an unrelated reference or a length
+  /// mismatch throws [MediaReferenceException].
   Future<Uint8List> read(StoredMedia media);
+
+  /// Durable identity of this media root.
+  ///
+  /// It is stored in the root and survives reconstruction of the store. It is
+  /// an identity, not a secret: a reference that carries it is bound to this
+  /// root, but the value does not authenticate who created the reference.
+  Future<String> ownershipId();
 
   /// Lists committed and incomplete entries without changing them.
   Future<MediaInventory> inventory();

@@ -75,6 +75,7 @@ final class RecoveryCoordinator {
   Completer<void>? _pickDone;
   final Map<String, CandidateRecord> _unpersistedCandidates =
       <String, CandidateRecord>{};
+  String? _mediaStoreOwnerId;
   bool _pickActive = false;
   bool _recovering = false;
   bool _closed = false;
@@ -107,6 +108,7 @@ final class RecoveryCoordinator {
           _checkNotClosed();
           if (_snapshot == null) {
             await _loadLocked();
+            await _ensureOwnerIdLocked();
           }
         }).whenComplete(() {
           if (identical(_initializeInFlight, future)) {
@@ -217,7 +219,8 @@ final class RecoveryCoordinator {
   ///
   /// Unlike [recoverLostData], this never calls the picker, so it is safe at
   /// startup after a restart. It lists outstanding candidates and pending
-  /// requests from durable state only.
+  /// requests from durable state, plus a candidate that only exists in this
+  /// process because a journal write failed.
   Future<RecoveryReport> inspect() => _serialized(() async {
     _checkNotClosed();
     await _ensureLoadedLocked();
@@ -357,6 +360,9 @@ final class RecoveryCoordinator {
   /// Resolves a candidate without associating it and transfers its media to
   /// the caller.
   ///
+  /// A pending request correlated with the candidate is not closed by this
+  /// call. It stays pending until accept, discard or abandon.
+  ///
   /// Returns [ResolutionStatus.mediaUnavailable] without changing anything
   /// when the candidate has no complete, readable durable copy.
   Future<ResolutionResult> retain(String candidateId) => _serialized(() async {
@@ -392,7 +398,10 @@ final class RecoveryCoordinator {
       ),
     );
     _unpersistedCandidates.remove(candidateId);
-    return ResolutionResult(ResolutionStatus.resolved, media: resolved.media);
+    return ResolutionResult(
+      ResolutionStatus.resolved,
+      media: _own(resolved.media),
+    );
   });
 
   /// Stops waiting for one pending request.
@@ -441,7 +450,11 @@ final class RecoveryCoordinator {
   Future<void> recoverJournalFromBackup() => _serialized(() async {
     _checkNotClosed();
     await _ensureLoadedLocked();
-    _setSnapshot(await _journalStore.recoverFromBackup());
+    try {
+      _setSnapshot(await _journalStore.recoverFromBackup());
+    } on journal.JournalException catch (error) {
+      throw _storageFailure(error);
+    }
     _warning = null;
   });
 
@@ -714,7 +727,11 @@ final class RecoveryCoordinator {
   }
 
   Future<void> _loadLocked() async {
-    _setSnapshot(await _journalStore.load());
+    try {
+      _setSnapshot(await _journalStore.load());
+    } on journal.JournalException catch (error) {
+      throw _storageFailure(error);
+    }
     if (_snapshot?.health == JournalHealth.degraded) {
       _warning =
           'the journal is running from a backup generation; reads and '
@@ -722,10 +739,35 @@ final class RecoveryCoordinator {
     }
   }
 
+  Future<void> _ensureOwnerIdLocked() async {
+    if (_mediaStoreOwnerId != null) {
+      return;
+    }
+    try {
+      _mediaStoreOwnerId = await _mediaStore.ownershipId();
+    } on MediaException {
+      throw const RecoveryStorageException(RecoveryStorageFailure.unavailable);
+    }
+  }
+
+  RecoveryStorageException _storageFailure(journal.JournalException error) {
+    if (error is journal.UnsupportedJournalVersionException) {
+      return const RecoveryStorageException(
+        RecoveryStorageFailure.unsupportedVersion,
+      );
+    }
+    if (error is journal.JournalFormatException ||
+        error is journal.JournalCorruptedException) {
+      return const RecoveryStorageException(RecoveryStorageFailure.corrupted);
+    }
+    return const RecoveryStorageException(RecoveryStorageFailure.unavailable);
+  }
+
   Future<void> _ensureLoadedLocked() async {
     if (_snapshot == null) {
       await _loadLocked();
     }
+    await _ensureOwnerIdLocked();
   }
 
   void _setSnapshot(JournalSnapshot snapshot) {
@@ -920,6 +962,10 @@ final class RecoveryCoordinator {
       }
     }
 
+    final CandidateRecord recordedCandidate = _candidateFor(
+      id,
+      _lastKnownState,
+    )!;
     return _buildReport(
       state: _lastKnownState,
       upstreamEmpty: false,
@@ -927,7 +973,9 @@ final class RecoveryCoordinator {
           ? 'the picker reported an error without a recovered file'
           : null,
       newCandidates: <RecoveredCandidate>[
-        _candidateFor(id, _lastKnownState)!.toRecoveredCandidate(),
+        recordedCandidate.toRecoveredCandidate(
+          media: _own(recordedCandidate.media),
+        ),
       ],
       warning: localWarning ?? _warning,
     );
@@ -1052,13 +1100,42 @@ final class RecoveryCoordinator {
       return const ResolutionResult(ResolutionStatus.mediaUnavailable);
     }
     try {
-      if (!await _mediaStore.exists(media)) {
+      final StoredMedia? owned = await _ownedAsync(media);
+      if (owned == null || !await _mediaStore.canRead(owned)) {
         return const ResolutionResult(ResolutionStatus.mediaUnavailable);
       }
     } on MediaException {
       return const ResolutionResult(ResolutionStatus.mediaUnavailable);
     }
     return null;
+  }
+
+  /// Binds a journal reference to this process's media store identity.
+  ///
+  /// An existing owner is never overwritten: a reference issued by another
+  /// root must stay foreign so the read is refused instead of silently
+  /// returning this root's bytes.
+  StoredMedia? _own(StoredMedia? media) {
+    if (media == null) {
+      return null;
+    }
+    final String? ownerId = _mediaStoreOwnerId;
+    if (ownerId == null || media.ownerId != null) {
+      return media;
+    }
+    return StoredMedia(
+      relativePath: media.relativePath,
+      length: media.length,
+      ownerId: ownerId,
+    );
+  }
+
+  Future<StoredMedia?> _ownedAsync(StoredMedia? media) async {
+    if (media == null) {
+      return null;
+    }
+    _mediaStoreOwnerId ??= await _mediaStore.ownershipId();
+    return _own(media);
   }
 
   Future<void> _commitOrThrow(JournalState next) async {
@@ -1096,12 +1173,12 @@ final class RecoveryCoordinator {
       }
       return ResolutionResult(
         ResolutionStatus.mediaCleanupFailed,
-        media: media,
+        media: _own(media),
       );
     } on MediaException {
       return ResolutionResult(
         ResolutionStatus.mediaCleanupFailed,
-        media: media,
+        media: _own(media),
       );
     }
   }
@@ -1197,7 +1274,7 @@ final class RecoveryCoordinator {
       newCandidates: List<RecoveredCandidate>.unmodifiable(newCandidates),
       outstanding: List<RecoveredCandidate>.unmodifiable(<RecoveredCandidate>[
         for (final CandidateRecord candidate in _outstandingRecords(state))
-          candidate.toRecoveredCandidate(),
+          candidate.toRecoveredCandidate(media: _own(candidate.media)),
       ]),
       pendingPicks: List<PendingPick>.unmodifiable(pending),
       expiredRequestIds: List<String>.unmodifiable(<String>[
