@@ -7,10 +7,10 @@ killed the host process before the result reached the app.
 
 Early development. This repository currently contains the package scaffold,
 continuous integration, the public domain models for pick contexts, recovered
-candidates and normal pick results, and the internal versioned recovery
-journal with a file-backed store. The recovery coordinator, media store and
-platform adapter are not implemented yet, and the package is not published on
-pub.dev (`publish_to: none`).
+candidates and normal pick results, the internal versioned recovery journal
+with a file-backed store, and the internal durable media store. The recovery
+coordinator and platform adapter are not implemented yet, and the package is
+not published on pub.dev (`publish_to: none`).
 
 ## Scope
 
