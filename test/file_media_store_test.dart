@@ -31,11 +31,17 @@ FileMediaStore _store({
   MediaFaultInjector? faults,
   int chunkSize = kMediaCopyChunkSize,
   MediaObjectIdGenerator? ids,
+  MediaExclusiveFileCreator? exclusiveFileCreator,
+  MediaDirectoryLister? directoryLister,
+  MediaTempWriterFactory? tempWriterFactory,
 }) => FileMediaStore(
   _mediaRoot,
   faultInjector: faults,
   chunkSize: chunkSize,
   objectIdGenerator: ids,
+  exclusiveFileCreator: exclusiveFileCreator,
+  directoryLister: directoryLister,
+  tempWriterFactory: tempWriterFactory,
 );
 
 File _objectFile(String id) => File(
@@ -65,6 +71,44 @@ final class _InjectedFault implements Exception {
 
   @override
   String toString() => 'injected fault at ${phase.name}';
+}
+
+bool _sameDirectory(String a, String b) =>
+    Platform.isWindows ? a.toLowerCase() == b.toLowerCase() : a == b;
+
+final class _TestWriter implements MediaTempWriter {
+  _TestWriter(
+    this._file, {
+    this.failWriteAfterChunks = -1,
+    this.failClose = false,
+  });
+
+  final RandomAccessFile _file;
+  final int failWriteAfterChunks;
+  final bool failClose;
+  int _chunks = 0;
+
+  @override
+  Future<void> write(List<int> bytes) async {
+    _chunks++;
+    if (failWriteAfterChunks >= 0 && _chunks > failWriteAfterChunks) {
+      throw const FileSystemException('injected write');
+    }
+    await _file.writeFrom(bytes);
+  }
+
+  @override
+  Future<void> flush() async {
+    await _file.flush();
+  }
+
+  @override
+  Future<void> close() async {
+    await _file.close();
+    if (failClose) {
+      throw const FileSystemException('injected close');
+    }
+  }
 }
 
 MediaFaultInjector _throwAt(
@@ -525,6 +569,209 @@ void main() {
           ? 'deleting an open temporary file is not portable on Windows'
           : false,
     );
+  });
+
+  group('I/O failure handling', () {
+    test('reports a close-only failure and does not commit', () async {
+      final List<int> bytes = _pattern(16);
+      final File source = await _source('photo.jpg', bytes);
+      bool failClose = true;
+      final FileMediaStore store = _store(
+        tempWriterFactory: (File file) async {
+          final RandomAccessFile handle = await file.open(
+            mode: FileMode.writeOnly,
+          );
+          return _TestWriter(handle, failClose: failClose);
+        },
+      );
+
+      await expectLater(
+        store.copyFrom(source.path),
+        throwsA(isA<MediaCloseException>()),
+      );
+      final MediaInventory inventory = await _store().inventory();
+      expect(inventory.committed, isEmpty);
+      expect(inventory.incomplete, 0);
+
+      failClose = false;
+      final StoredMedia media = await store.copyFrom(source.path);
+      expect(await _mediaFile(media).readAsBytes(), bytes);
+      await store.close();
+    });
+
+    test('preserves a write failure when close also fails', () async {
+      final File source = await _source('photo.jpg', _pattern(16));
+      final FileMediaStore store = _store(
+        tempWriterFactory: (File file) async {
+          final RandomAccessFile handle = await file.open(
+            mode: FileMode.writeOnly,
+          );
+          return _TestWriter(handle, failWriteAfterChunks: 0, failClose: true);
+        },
+      );
+
+      await expectLater(
+        store.copyFrom(source.path),
+        throwsA(isA<MediaCopyException>()),
+      );
+      await store.close();
+
+      final MediaInventory inventory = await _store().inventory();
+      expect(inventory.committed, isEmpty);
+      expect(inventory.incomplete, 0);
+    });
+
+    test(
+      'classifies a non-collision destination error as persistence',
+      () async {
+        final File source = await _source('photo.jpg', _pattern(8));
+        const String id = '0123456789abcdef0123456789abcdef';
+        final String objectsPath = _join(
+          _mediaRoot.path,
+          kMediaObjectsDirectoryName,
+        );
+        final List<String> attempts = <String>[];
+        final FileMediaStore store = _store(
+          ids: () => id,
+          exclusiveFileCreator: (File file) async {
+            if (_sameDirectory(file.parent.path, objectsPath)) {
+              attempts.add(file.path);
+              throw FileSystemException(
+                'denied',
+                'C:\\private\\media\\$id.media',
+                const OSError('Permission denied', 13),
+              );
+            }
+            await file.create(exclusive: true);
+          },
+        );
+
+        Object? caught;
+        try {
+          await store.copyFrom(source.path);
+          fail('expected a failure');
+        } catch (error) {
+          caught = error;
+        }
+        await store.close();
+
+        expect(caught, isA<MediaPersistenceException>());
+        expect(caught.toString(), isNot(contains('private')));
+        expect(attempts, hasLength(1));
+      },
+    );
+
+    test('classifies a non-collision temporary error as persistence', () async {
+      final File source = await _source('photo.jpg', _pattern(8));
+      final String incomingPath = _join(
+        _mediaRoot.path,
+        kMediaIncomingDirectoryName,
+      );
+      final List<String> attempts = <String>[];
+      final FileMediaStore store = _store(
+        exclusiveFileCreator: (File file) async {
+          if (_sameDirectory(file.parent.path, incomingPath)) {
+            attempts.add(file.path);
+            throw FileSystemException(
+              'denied',
+              'C:\\private\\incoming.part',
+              const OSError('Permission denied', 13),
+            );
+          }
+          await file.create(exclusive: true);
+        },
+      );
+
+      await expectLater(
+        store.copyFrom(source.path),
+        throwsA(isA<MediaPersistenceException>()),
+      );
+      await store.close();
+
+      expect(attempts, hasLength(1));
+    });
+
+    test(
+      'sanitizes an objects enumeration failure after a partial result',
+      () async {
+        final List<int> bytes = _pattern(8);
+        final File source = await _source('photo.jpg', bytes);
+        final FileMediaStore store = _store();
+        final StoredMedia media = await store.copyFrom(source.path);
+        final String objectsPath = _join(
+          _mediaRoot.path,
+          kMediaObjectsDirectoryName,
+        );
+        final FileMediaStore failing = _store(
+          directoryLister: (Directory directory) {
+            if (!_sameDirectory(directory.path, objectsPath)) {
+              return directory.list(followLinks: false);
+            }
+            return (() async* {
+              for (final FileSystemEntity entity in directory.listSync(
+                followLinks: false,
+              )) {
+                yield entity;
+              }
+              throw FileSystemException(
+                'enumeration failed',
+                'C:\\private\\secret',
+              );
+            })();
+          },
+        );
+
+        Object? caught;
+        try {
+          await failing.inventory();
+          fail('expected a failure');
+        } catch (error) {
+          caught = error;
+        }
+        await failing.close();
+        await store.close();
+
+        expect(caught, isA<MediaInventoryException>());
+        expect(caught.toString(), isNot(contains('private')));
+        expect(await _mediaFile(media).exists(), isTrue);
+      },
+    );
+
+    test('sanitizes an incoming enumeration failure', () async {
+      final Directory incoming = Directory(
+        _join(_mediaRoot.path, kMediaIncomingDirectoryName),
+      );
+      await incoming.create(recursive: true);
+      final File leftover = File(_join(incoming.path, 'left.part'));
+      await leftover.writeAsBytes(_pattern(3));
+      final FileMediaStore failing = _store(
+        directoryLister: (Directory directory) {
+          if (!_sameDirectory(directory.path, incoming.path)) {
+            return directory.list(followLinks: false);
+          }
+          return (() async* {
+            yield leftover;
+            throw FileSystemException(
+              'enumeration failed',
+              'C:\\private\\incoming',
+            );
+          })();
+        },
+      );
+
+      Object? caught;
+      try {
+        await failing.inventory();
+        fail('expected a failure');
+      } catch (error) {
+        caught = error;
+      }
+      await failing.close();
+
+      expect(caught, isA<MediaInventoryException>());
+      expect(caught.toString(), isNot(contains('private')));
+      expect(await leftover.exists(), isTrue);
+    });
   });
 
   group('configuration', () {

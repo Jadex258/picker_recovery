@@ -74,6 +74,33 @@ enum MediaPhase {
 /// Receives media protocol boundaries. Tests throw to simulate an interruption.
 typedef MediaFaultInjector = void Function(MediaPhase phase);
 
+/// Test-only exclusive creation of one file.
+///
+/// The default is [File.create] with `exclusive: true`.
+typedef MediaExclusiveFileCreator = Future<void> Function(File file);
+
+/// Test-only enumeration of one directory.
+///
+/// The default is [Directory.list] without following links.
+typedef MediaDirectoryLister = Stream<FileSystemEntity> Function(
+  Directory directory,
+);
+
+/// Test-only writer for one temporary media file.
+abstract interface class MediaTempWriter {
+  /// Appends [bytes].
+  Future<void> write(List<int> bytes);
+
+  /// Flushes buffered bytes.
+  Future<void> flush();
+
+  /// Finalizes the file.
+  Future<void> close();
+}
+
+/// Test-only factory for a [MediaTempWriter].
+typedef MediaTempWriterFactory = Future<MediaTempWriter> Function(File file);
+
 /// File-backed [MediaStore].
 ///
 /// Layout under the supplied root:
@@ -110,14 +137,18 @@ typedef MediaFaultInjector = void Function(MediaPhase phase);
 final class FileMediaStore implements MediaStore {
   /// Creates a store over one private media root.
   ///
-  /// [faultInjector], [chunkSize] and [objectIdGenerator] are for tests only.
-  /// The root must be a real directory or a path that can become one; it must
-  /// not be a symbolic link.
+  /// [faultInjector], [chunkSize], [objectIdGenerator],
+  /// [exclusiveFileCreator], [directoryLister] and [tempWriterFactory] are for
+  /// tests only. The root must be a real directory or a path that can become
+  /// one; it must not be a symbolic link.
   FileMediaStore(
     this.directory, {
     this.faultInjector,
     this.chunkSize = kMediaCopyChunkSize,
     this.objectIdGenerator,
+    this.exclusiveFileCreator,
+    this.directoryLister,
+    this.tempWriterFactory,
   }) {
     if (chunkSize < 1 || chunkSize > kMediaCopyChunkSize) {
       throw ArgumentError(
@@ -138,11 +169,23 @@ final class FileMediaStore implements MediaStore {
   /// Optional test-only destination name generator.
   final MediaObjectIdGenerator? objectIdGenerator;
 
+  /// Optional test-only exclusive file creator.
+  final MediaExclusiveFileCreator? exclusiveFileCreator;
+
+  /// Optional test-only directory lister.
+  final MediaDirectoryLister? directoryLister;
+
+  /// Optional test-only temporary writer factory.
+  final MediaTempWriterFactory? tempWriterFactory;
+
   final Random _random = Random.secure();
   Future<void> _tail = Future<void>.value();
   bool _closed = false;
 
   static final RegExp _objectIdPattern = RegExp(r'^[0-9a-f]{32}$');
+
+  // POSIX EEXIST, Windows ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS.
+  static const Set<int> _nameCollisionCodes = <int>{17, 80, 183};
 
   @override
   Future<StoredMedia> copyFrom(String sourcePath, {int? expectedLength}) =>
@@ -325,9 +368,7 @@ final class FileMediaStore implements MediaStore {
       )) {
         throw const MediaRootException();
       }
-      await for (final FileSystemEntity entity in objects.list(
-        followLinks: false,
-      )) {
+      await for (final FileSystemEntity entity in _listEntries(objects)) {
         final String name = _basename(entity.path);
         if (!_isObjectFileName(name)) {
           continue;
@@ -382,9 +423,7 @@ final class FileMediaStore implements MediaStore {
       )) {
         throw const MediaRootException();
       }
-      await for (final FileSystemEntity _ in incoming.list(
-        followLinks: false,
-      )) {
+      await for (final FileSystemEntity _ in _listEntries(incoming)) {
         incomplete++;
       }
     } else if (incomingType != FileSystemEntityType.notFound) {
@@ -477,10 +516,13 @@ final class FileMediaStore implements MediaStore {
         _join(incoming.path, '${_randomId()}$kMediaTempFileSuffix'),
       );
       try {
-        await file.create(exclusive: true);
+        await _createExclusive(file);
         return file;
-      } on FileSystemException {
-        continue;
+      } on FileSystemException catch (error) {
+        if (await _isNameCollision(error, file)) {
+          continue;
+        }
+        throw const MediaPersistenceException();
       }
     }
     throw const MediaPersistenceException();
@@ -495,16 +537,32 @@ final class FileMediaStore implements MediaStore {
       final String name = '$id$kMediaFileSuffix';
       final File file = File(_join(objects.path, name));
       try {
-        await file.create(exclusive: true);
+        await _createExclusive(file);
         return _Reservation(
           file: file,
           relativePath: '$kMediaObjectsDirectoryName/$name',
         );
-      } on FileSystemException {
-        continue;
+      } on FileSystemException catch (error) {
+        if (await _isNameCollision(error, file)) {
+          continue;
+        }
+        throw const MediaPersistenceException();
       }
     }
     throw const MediaDestinationExistsException();
+  }
+
+  Future<bool> _isNameCollision(FileSystemException error, File file) async {
+    final int? code = error.osError?.errorCode;
+    if (code != null) {
+      return _nameCollisionCodes.contains(code);
+    }
+    try {
+      return await FileSystemEntity.type(file.path, followLinks: false) !=
+          FileSystemEntityType.notFound;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   String _nextObjectId() {
@@ -527,47 +585,63 @@ final class FileMediaStore implements MediaStore {
 
   Future<int> _streamSource(File source, File temp, int sourceLength) async {
     final RandomAccessFile input = await _openSource(source);
-    RandomAccessFile? output;
+    MediaTempWriter? output;
     try {
       output = await _openTemp(temp);
       int copied = 0;
-      while (true) {
-        final List<int> chunk;
-        try {
-          chunk = await input.read(chunkSize);
-        } on FileSystemException {
-          throw const MediaCopyException();
-        }
-        if (chunk.isEmpty) {
-          break;
-        }
-        copied += chunk.length;
-        if (copied > sourceLength) {
-          throw const MediaLengthMismatchException();
-        }
-        try {
-          await output.writeFrom(chunk);
-        } on FileSystemException {
-          throw const MediaCopyException();
-        }
-        _fault(MediaPhase.afterChunk);
-      }
+      Object? failure;
+      StackTrace? failureStack;
       try {
-        await output.flush();
-      } on FileSystemException {
-        throw const MediaCopyException();
+        while (true) {
+          final List<int> chunk;
+          try {
+            chunk = await input.read(chunkSize);
+          } on FileSystemException {
+            throw const MediaCopyException();
+          }
+          if (chunk.isEmpty) {
+            break;
+          }
+          copied += chunk.length;
+          if (copied > sourceLength) {
+            throw const MediaLengthMismatchException();
+          }
+          try {
+            await output.write(chunk);
+          } on FileSystemException {
+            throw const MediaCopyException();
+          }
+          _fault(MediaPhase.afterChunk);
+        }
+        try {
+          await output.flush();
+        } on FileSystemException {
+          throw const MediaCopyException();
+        }
+        _fault(MediaPhase.afterFlush);
+      } catch (error, stackTrace) {
+        failure = error;
+        failureStack = stackTrace;
       }
-      _fault(MediaPhase.afterFlush);
+
+      // Finalization is part of the copy. A matching length cannot turn a
+      // failed writer close into success, and it must not hide an earlier
+      // failure either.
+      try {
+        await output.close();
+      } catch (error, stackTrace) {
+        if (failure == null) {
+          failure = error is FileSystemException
+              ? const MediaCloseException()
+              : error;
+          failureStack = stackTrace;
+        }
+      }
+      if (failure != null) {
+        Error.throwWithStackTrace(failure, failureStack!);
+      }
       return copied;
     } finally {
-      if (output != null) {
-        try {
-          await output.close();
-        } on FileSystemException {
-          // The copy result is already decided; a close failure is reported
-          // through the length check that follows in the caller.
-        }
-      }
       try {
         await input.close();
       } on FileSystemException {
@@ -584,11 +658,31 @@ final class FileMediaStore implements MediaStore {
     }
   }
 
-  Future<RandomAccessFile> _openTemp(File temp) async {
+  Future<MediaTempWriter> _openTemp(File temp) async {
+    final MediaTempWriterFactory? factory = tempWriterFactory;
+    if (factory != null) {
+      return factory(temp);
+    }
     try {
-      return await temp.open(mode: FileMode.writeOnly);
+      return _RandomAccessFileWriter(await temp.open(mode: FileMode.writeOnly));
     } on FileSystemException {
       throw const MediaCopyException();
+    }
+  }
+
+  Future<void> _createExclusive(File file) =>
+      exclusiveFileCreator?.call(file) ?? file.create(exclusive: true);
+
+  Stream<FileSystemEntity> _listDirectory(Directory directory) =>
+      directoryLister?.call(directory) ?? directory.list(followLinks: false);
+
+  Stream<FileSystemEntity> _listEntries(Directory directory) async* {
+    try {
+      await for (final FileSystemEntity entity in _listDirectory(directory)) {
+        yield entity;
+      }
+    } on FileSystemException {
+      throw const MediaInventoryException();
     }
   }
 
@@ -719,6 +813,25 @@ final class FileMediaStore implements MediaStore {
 
   bool _samePath(String a, String b) =>
       Platform.isWindows ? a.toLowerCase() == b.toLowerCase() : a == b;
+}
+
+final class _RandomAccessFileWriter implements MediaTempWriter {
+  _RandomAccessFileWriter(this._file);
+
+  final RandomAccessFile _file;
+
+  @override
+  Future<void> write(List<int> bytes) async {
+    await _file.writeFrom(bytes);
+  }
+
+  @override
+  Future<void> flush() async {
+    await _file.flush();
+  }
+
+  @override
+  Future<void> close() => _file.close();
 }
 
 final class _MediaLayout {

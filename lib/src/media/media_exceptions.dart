@@ -50,6 +50,18 @@ final class MediaCopyException extends MediaException {
   const MediaCopyException() : super('media copy failed');
 }
 
+/// The temporary writer could not be finalized.
+final class MediaCloseException extends MediaException {
+  /// Creates a close failure.
+  const MediaCloseException() : super('media writer could not be closed');
+}
+
+/// The media inventory could not be enumerated.
+final class MediaInventoryException extends MediaException {
+  /// Creates an inventory failure.
+  const MediaInventoryException() : super('media inventory could not be read');
+}
+
 /// The media root, an owned directory or the final rename failed.
 final class MediaPersistenceException extends MediaException {
   /// Creates a persistence failure.
