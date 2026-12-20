@@ -251,6 +251,19 @@ void main() {
       expect(a, b);
       expect(a.hashCode, b.hashCode);
       expect(a, isNot(PickContext(key: 'other')));
+      expect(
+        a,
+        isNot(
+          PickContext(
+            key: 'k',
+            metadata: <String, Object?>{
+              'nested': <Object?>[
+                <String, Object?>{'x': 2},
+              ],
+            },
+          ),
+        ),
+      );
     });
   });
 

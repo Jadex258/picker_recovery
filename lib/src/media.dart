@@ -2,8 +2,8 @@ import 'json_value.dart';
 
 /// Durable identity of one file copied into package-owned storage.
 ///
-/// This is not the ordinary output of a picker. A picker returns ephemeral
-/// paths owned by the platform picker cache; see `PickCompleted.paths`. A
+/// This is not the ordinary output of a picker. A picker returns an ephemeral
+/// path owned by the platform picker cache; see `PickCompleted.path`. A
 /// `StoredMedia` is only exposed after a complete, flushed copy into the
 /// package media root.
 ///

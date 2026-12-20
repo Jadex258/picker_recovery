@@ -138,18 +138,22 @@ final class CandidateContext {
 final class RecoveredCandidate {
   /// Validates and creates a recovered candidate.
   ///
-  /// The outcome restricts the context list:
+  /// The outcome restricts the context list, classified at [recoveredAt]:
   ///
-  /// - [CandidateOutcome.candidate] requires exactly one context.
-  /// - [CandidateOutcome.ambiguous] requires at least two contexts.
-  /// - [CandidateOutcome.expired] requires at least one context.
+  /// - [CandidateOutcome.candidate] requires exactly one context that is
+  ///   unexpired.
+  /// - [CandidateOutcome.ambiguous] requires at least two distinct contexts
+  ///   and at least one that is unexpired.
+  /// - [CandidateOutcome.expired] requires at least one context, all expired.
   /// - [CandidateOutcome.orphaned], [CandidateOutcome.conflicting] and
   ///   [CandidateOutcome.unknown] require no contexts.
   ///
-  /// Request ids in the context list must be distinct. [media] is allowed only
-  /// with [CopyState.complete], and [CopyState.complete] requires [media].
-  /// An [CandidateOutcome.unknown] record has no upstream media and therefore
-  /// uses [CopyState.none].
+  /// Expiry is inclusive at `expiresAt` and is evaluated only against
+  /// [recoveredAt], never the current wall clock, so a historical record keeps
+  /// its classification after a later restart. Request ids in the context list
+  /// must be distinct. [media] is allowed only with [CopyState.complete], and
+  /// [CopyState.complete] requires [media]. An [CandidateOutcome.unknown]
+  /// record has no upstream media and therefore uses [CopyState.none].
   factory RecoveredCandidate({
     required String id,
     required DateTime recoveredAt,
@@ -169,7 +173,7 @@ final class RecoveredCandidate {
             ? CopyState.none
             : CopyState.pending);
 
-    _validateOutcome(outcome, contexts);
+    _validateOutcome(outcome, contexts, recovered);
     _validateDistinctRequests(contexts);
     _validateCopy(outcome, copy, media);
 
@@ -196,6 +200,8 @@ final class RecoveredCandidate {
   final String id;
 
   /// When the upstream payload was consumed, in UTC.
+  ///
+  /// This is the immutable classification instant for expiry checks.
   final DateTime recoveredAt;
 
   /// Classification of the payload against journaled requests.
@@ -240,6 +246,7 @@ final class RecoveredCandidate {
 void _validateOutcome(
   CandidateOutcome outcome,
   List<CandidateContext> contexts,
+  DateTime recoveredAt,
 ) {
   final int count = contexts.length;
   switch (outcome) {
@@ -249,16 +256,38 @@ void _validateOutcome(
           'a candidate outcome requires exactly one candidate context',
         );
       }
+      if (contexts.single.isExpiredAt(recoveredAt)) {
+        throw ArgumentError(
+          'a candidate outcome requires a context that is unexpired at '
+          'recoveredAt',
+        );
+      }
     case CandidateOutcome.ambiguous:
       if (count < 2) {
         throw ArgumentError(
           'an ambiguous outcome requires at least two candidate contexts',
         );
       }
+      if (contexts.every(
+        (CandidateContext context) => context.isExpiredAt(recoveredAt),
+      )) {
+        throw ArgumentError(
+          'an ambiguous outcome requires at least one context that is '
+          'unexpired at recoveredAt',
+        );
+      }
     case CandidateOutcome.expired:
       if (count < 1) {
         throw ArgumentError(
           'an expired outcome requires at least one candidate context',
+        );
+      }
+      if (contexts.any(
+        (CandidateContext context) => !context.isExpiredAt(recoveredAt),
+      )) {
+        throw ArgumentError(
+          'an expired outcome requires every context to be expired at '
+          'recoveredAt',
         );
       }
     case CandidateOutcome.orphaned:

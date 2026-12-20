@@ -1,5 +1,3 @@
-import 'json_value.dart';
-
 /// Result of a normal, in-process pick.
 ///
 /// A normal result is distinct from recovery: an empty recovery read is not a
@@ -10,40 +8,37 @@ sealed class PickOutcome {
   const PickOutcome();
 }
 
-/// The picker returned one or more files.
+/// The picker returned one image.
 final class PickCompleted extends PickOutcome {
-  /// Creates a completion with at least one non-empty [paths] entry.
-  factory PickCompleted({required List<String> paths}) {
-    if (paths.isEmpty) {
-      throw ArgumentError(
-        'paths must not be empty; use PickCancelled for an empty result',
-      );
+  /// Creates a completion with one non-empty [path].
+  factory PickCompleted({required String path}) {
+    if (path.isEmpty) {
+      throw ArgumentError('path must not be empty');
     }
-    for (final String path in paths) {
-      if (path.isEmpty) {
-        throw ArgumentError('paths must not contain empty entries');
-      }
-    }
-    return PickCompleted._(paths: List<String>.unmodifiable(paths));
+    return PickCompleted._(path: path);
   }
 
-  const PickCompleted._({required this.paths});
+  const PickCompleted._({required this.path});
 
-  /// Paths returned by the picker.
+  /// Path returned by the picker for the single image.
   ///
-  /// These files are owned by the platform picker cache and are not durable.
-  /// Copy them before relying on them. They are distinct from `StoredMedia`.
-  final List<String> paths;
+  /// The file is owned by the platform picker cache and is not durable. Copy
+  /// it before relying on it. This is distinct from `StoredMedia`, which is
+  /// durable recovered media inside the package media root.
+  ///
+  /// Version 0.1.0 supports one image per pick. A multi-image result must not
+  /// be truncated to its first path; it needs a future API.
+  final String path;
 
   @override
   bool operator ==(Object other) =>
-      other is PickCompleted && deepEquals(other.paths, paths);
+      other is PickCompleted && other.path == path;
 
   @override
-  int get hashCode => Object.hash('PickCompleted', deepHash(paths));
+  int get hashCode => Object.hash('PickCompleted', path);
 
   @override
-  String toString() => 'PickCompleted(paths: ${paths.length})';
+  String toString() => 'PickCompleted';
 }
 
 /// The picker returned a normal empty result in a live process.

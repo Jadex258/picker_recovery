@@ -3,36 +3,27 @@ import 'package:picker_recovery/picker_recovery.dart';
 
 void main() {
   group('PickCompleted', () {
-    test('requires at least one path', () {
-      expect(() => PickCompleted(paths: <String>[]), throwsArgumentError);
+    test('requires a non-empty path', () {
+      expect(() => PickCompleted(path: ''), throwsArgumentError);
     });
 
-    test('rejects an empty path', () {
-      expect(() => PickCompleted(paths: <String>['']), throwsArgumentError);
-    });
-
-    test('copies the paths and exposes them read-only', () {
-      final List<String> paths = <String>['/cache/a.jpg', '/cache/b.jpg'];
-      final PickCompleted completed = PickCompleted(paths: paths);
-      paths.clear();
-      expect(completed.paths, <String>['/cache/a.jpg', '/cache/b.jpg']);
-      expect(() => completed.paths.add('c'), throwsUnsupportedError);
+    test('carries exactly one image path', () {
+      final PickCompleted completed = PickCompleted(path: '/cache/a.jpg');
+      expect(completed.path, '/cache/a.jpg');
     });
 
     test('compares by value', () {
+      expect(PickCompleted(path: 'a'), PickCompleted(path: 'a'));
       expect(
-        PickCompleted(paths: <String>['a']),
-        PickCompleted(paths: <String>['a']),
+        PickCompleted(path: 'a').hashCode,
+        PickCompleted(path: 'a').hashCode,
       );
-      expect(
-        PickCompleted(paths: <String>['a']).hashCode,
-        PickCompleted(paths: <String>['a']).hashCode,
-      );
-      expect(
-        PickCompleted(paths: <String>['a']),
-        isNot(PickCompleted(paths: <String>['b'])),
-      );
-      expect(PickCompleted(paths: <String>['a']).toString(), contains('1'));
+      expect(PickCompleted(path: 'a'), isNot(PickCompleted(path: 'b')));
+    });
+
+    test('does not include the path in toString', () {
+      const String secret = '/cache/super-secret.jpg';
+      expect(PickCompleted(path: secret).toString(), isNot(contains('secret')));
     });
   });
 
@@ -64,12 +55,12 @@ void main() {
   group('PickOutcome', () {
     test('supports exhaustive switches over the normal results', () {
       String describe(PickOutcome outcome) => switch (outcome) {
-        PickCompleted(:final List<String> paths) => 'completed ${paths.length}',
+        PickCompleted(:final String path) => 'completed $path',
         PickCancelled() => 'cancelled',
         PickFailed() => 'failed',
       };
 
-      expect(describe(PickCompleted(paths: <String>['a'])), 'completed 1');
+      expect(describe(PickCompleted(path: 'a')), 'completed a');
       expect(describe(const PickCancelled()), 'cancelled');
       expect(describe(PickFailed(Exception('x'))), 'failed');
     });

@@ -1,6 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:picker_recovery/picker_recovery.dart';
 
+final DateTime _requestedAt = DateTime.utc(2026, 1, 1, 10);
+final DateTime _expiresAt = DateTime.utc(2026, 1, 2, 10);
+final DateTime _activeAt = DateTime.utc(2026, 1, 1, 12);
+final DateTime _expiredAt = DateTime.utc(2026, 1, 3);
+
 PickContext _pickContext({
   String key = 'draft-1/receipt',
   Map<String, Object?> metadata = const <String, Object?>{},
@@ -15,8 +20,30 @@ CandidateContext _candidateContext({
 }) => CandidateContext(
   requestId: requestId,
   context: _pickContext(key: key, metadata: metadata),
-  requestedAt: requestedAt ?? DateTime.utc(2026, 1, 1, 10),
-  expiresAt: expiresAt ?? DateTime.utc(2026, 1, 2, 10),
+  requestedAt: requestedAt ?? _requestedAt,
+  expiresAt: expiresAt ?? _expiresAt,
+);
+
+CandidateContext _alreadyExpiredContext({String requestId = 'request-old'}) =>
+    _candidateContext(
+      requestId: requestId,
+      requestedAt: DateTime.utc(2025, 12, 1),
+      expiresAt: DateTime.utc(2025, 12, 2),
+    );
+
+RecoveredCandidate _candidate({
+  required DateTime recoveredAt,
+  required CandidateOutcome outcome,
+  List<CandidateContext> candidateContexts = const <CandidateContext>[],
+  StoredMedia? media,
+  CopyState? copyState,
+}) => RecoveredCandidate(
+  id: 'candidate-1',
+  recoveredAt: recoveredAt,
+  outcome: outcome,
+  candidateContexts: candidateContexts,
+  media: media,
+  copyState: copyState,
 );
 
 StoredMedia _media() =>
@@ -141,7 +168,7 @@ void main() {
       final CandidateContext context = _candidateContext();
       final RecoveredCandidate candidate = RecoveredCandidate(
         id: 'candidate-1',
-        recoveredAt: DateTime.utc(2026, 1, 3),
+        recoveredAt: _activeAt,
         outcome: CandidateOutcome.candidate,
         candidateContexts: <CandidateContext>[context],
         copyState: CopyState.pending,
@@ -182,7 +209,7 @@ void main() {
       expect(
         () => RecoveredCandidate(
           id: 'candidate-1',
-          recoveredAt: DateTime.utc(2026, 1, 3),
+          recoveredAt: _activeAt,
           outcome: CandidateOutcome.ambiguous,
           candidateContexts: <CandidateContext>[
             _candidateContext(requestId: 'request-1'),
@@ -239,7 +266,7 @@ void main() {
       expect(
         () => RecoveredCandidate(
           id: 'candidate-1',
-          recoveredAt: DateTime.utc(2026, 1, 3),
+          recoveredAt: _activeAt,
           outcome: CandidateOutcome.ambiguous,
           candidateContexts: <CandidateContext>[
             _candidateContext(requestId: 'request-1'),
@@ -333,13 +360,136 @@ void main() {
       ];
       final RecoveredCandidate candidate = RecoveredCandidate(
         id: 'candidate-1',
-        recoveredAt: DateTime.utc(2026, 1, 3),
+        recoveredAt: _activeAt,
         outcome: CandidateOutcome.ambiguous,
         candidateContexts: contexts,
       );
       contexts.clear();
       expect(candidate.candidateContexts, hasLength(2));
       expect(() => candidate.candidateContexts.clear(), throwsUnsupportedError);
+    });
+
+    group('expiry classification', () {
+      test('candidate requires one context unexpired at recoveredAt', () {
+        final CandidateContext context = _candidateContext();
+
+        expect(
+          () => _candidate(
+            recoveredAt: _expiresAt.subtract(const Duration(microseconds: 1)),
+            outcome: CandidateOutcome.candidate,
+            candidateContexts: <CandidateContext>[context],
+          ),
+          returnsNormally,
+        );
+        expect(
+          () => _candidate(
+            recoveredAt: _expiresAt,
+            outcome: CandidateOutcome.candidate,
+            candidateContexts: <CandidateContext>[context],
+          ),
+          throwsArgumentError,
+          reason: 'expiry is inclusive at expiresAt',
+        );
+        expect(
+          () => _candidate(
+            recoveredAt: _expiresAt.add(const Duration(microseconds: 1)),
+            outcome: CandidateOutcome.candidate,
+            candidateContexts: <CandidateContext>[context],
+          ),
+          throwsArgumentError,
+        );
+      });
+
+      test('expired requires every context to be expired at recoveredAt', () {
+        final CandidateContext expired = _alreadyExpiredContext();
+
+        expect(
+          () => _candidate(
+            recoveredAt: _expiredAt,
+            outcome: CandidateOutcome.expired,
+            candidateContexts: <CandidateContext>[expired],
+          ),
+          returnsNormally,
+        );
+        expect(
+          () => _candidate(
+            recoveredAt: _activeAt,
+            outcome: CandidateOutcome.expired,
+            candidateContexts: <CandidateContext>[expired, _candidateContext()],
+          ),
+          throwsArgumentError,
+          reason: 'an active context makes the expired label false',
+        );
+      });
+
+      test('expired boundary is inclusive at expiresAt', () {
+        final CandidateContext context = _candidateContext();
+
+        expect(
+          () => _candidate(
+            recoveredAt: context.expiresAt,
+            outcome: CandidateOutcome.expired,
+            candidateContexts: <CandidateContext>[context],
+          ),
+          returnsNormally,
+        );
+        expect(
+          () => _candidate(
+            recoveredAt: context.expiresAt.subtract(
+              const Duration(microseconds: 1),
+            ),
+            outcome: CandidateOutcome.expired,
+            candidateContexts: <CandidateContext>[context],
+          ),
+          throwsArgumentError,
+        );
+      });
+
+      test('ambiguous needs distinct contexts and one active context', () {
+        expect(
+          () => _candidate(
+            recoveredAt: _activeAt,
+            outcome: CandidateOutcome.ambiguous,
+            candidateContexts: <CandidateContext>[
+              _candidateContext(requestId: 'request-1'),
+              _alreadyExpiredContext(requestId: 'request-2'),
+            ],
+          ),
+          returnsNormally,
+          reason: 'mixed old and active contexts stay ambiguous',
+        );
+        expect(
+          () => _candidate(
+            recoveredAt: _expiredAt,
+            outcome: CandidateOutcome.ambiguous,
+            candidateContexts: <CandidateContext>[
+              _alreadyExpiredContext(requestId: 'request-1'),
+              _alreadyExpiredContext(requestId: 'request-2'),
+            ],
+          ),
+          throwsArgumentError,
+          reason: 'all-expired contexts are not ambiguous',
+        );
+      });
+
+      test('classification after a later restart uses recoveredAt', () {
+        final CandidateContext context = _candidateContext();
+        expect(
+          context.isExpiredAt(DateTime.now()),
+          isTrue,
+          reason: 'the context is expired against the wall clock today',
+        );
+
+        expect(
+          () => _candidate(
+            recoveredAt: _activeAt,
+            outcome: CandidateOutcome.candidate,
+            candidateContexts: <CandidateContext>[context],
+          ),
+          returnsNormally,
+          reason: 'the historical record is classified at recoveredAt',
+        );
+      });
     });
 
     test('compares by value', () {
