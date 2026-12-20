@@ -1,2 +1,50 @@
 # picker_recovery
-Flutter package for recovering a single-image camera or gallery pick lost to Android process death.
+
+Recovers a single image picked from the camera or the gallery when Android
+killed the host process before the result reached the app.
+
+## Status
+
+Early development. This repository currently contains the package scaffold and
+continuous integration only. The recovery coordinator is not implemented yet,
+and the package is not published on pub.dev (`publish_to: none`).
+
+## Scope
+
+- Android only.
+- Single image, from the camera or the gallery.
+- Explicit recovery: the app asks for lost data after a restart. Nothing is
+  read at startup automatically.
+- A recovered file is reported as a candidate with request context. The package
+  never claims that it is proven to belong to a request, and the app must
+  confirm with the user before associating it.
+
+Not in scope for 0.1.0: video, multi-select, iOS or other platforms, background
+workers, database storage and encryption.
+
+## Limitations
+
+- Image picker results carry no request identity, so association is always a
+  candidate, never proof.
+- Recovery can read empty while the picker result is still arriving. An empty
+  read is not a cancellation and does not clear pending state.
+- There is no exactly-once guarantee. A crash after Android consumes the result
+  but before the package stores a copy can lose the image.
+
+## Development
+
+Requires Flutter 3.47.5 (Dart 3.13.4) or later.
+
+```sh
+flutter pub get
+dart format --output=none --set-exit-if-changed .
+flutter analyze --fatal-infos
+flutter test
+```
+
+Continuous integration runs the same checks for pull requests targeting
+`main`, pushes to `main` and manual dispatches (`.github/workflows/ci.yml`).
+
+## License
+
+Not selected yet.
