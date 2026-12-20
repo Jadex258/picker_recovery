@@ -184,8 +184,12 @@ final class FileMediaStore implements MediaStore {
 
   static final RegExp _objectIdPattern = RegExp(r'^[0-9a-f]{32}$');
 
-  // POSIX EEXIST, Windows ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS.
-  static const Set<int> _nameCollisionCodes = <int>{17, 80, 183};
+  // POSIX EEXIST.
+  static const int _posixExistsCode = 17;
+
+  // Windows ERROR_FILE_EXISTS and ERROR_ALREADY_EXISTS.
+  static const int _windowsFileExistsCode = 80;
+  static const int _windowsAlreadyExistsCode = 183;
 
   @override
   Future<StoredMedia> copyFrom(String sourcePath, {int? expectedLength}) =>
@@ -553,9 +557,21 @@ final class FileMediaStore implements MediaStore {
   }
 
   Future<bool> _isNameCollision(FileSystemException error, File file) async {
+    // The VM maps a real existing-file failure to this typed subtype on every
+    // platform. Prefer it over interpreting a numeric code.
+    if (error is PathExistsException) {
+      return true;
+    }
     final int? code = error.osError?.errorCode;
     if (code != null) {
-      return _nameCollisionCodes.contains(code);
+      // The same number means different things per platform: 17 is EEXIST on
+      // POSIX but an unrelated Windows error, while 80 and 183 are Windows
+      // codes only.
+      if (Platform.isWindows) {
+        return code == _windowsFileExistsCode ||
+            code == _windowsAlreadyExistsCode;
+      }
+      return code == _posixExistsCode;
     }
     try {
       return await FileSystemEntity.type(file.path, followLinks: false) !=

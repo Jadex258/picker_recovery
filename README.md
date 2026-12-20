@@ -8,9 +8,10 @@ killed the host process before the result reached the app.
 Early development. This repository currently contains the package scaffold,
 continuous integration, the public domain models for pick contexts, recovered
 candidates and normal pick results, the internal versioned recovery journal
-with a file-backed store, and the internal durable media store. The recovery
-coordinator and platform adapter are not implemented yet, and the package is
-not published on pub.dev (`publish_to: none`).
+with a file-backed store, the internal durable media store, and the internal
+recovery coordinator with a deterministic picker boundary. The platform
+adapter and the public coordinator export are not implemented yet, and the
+package is not published on pub.dev (`publish_to: none`).
 
 ## Scope
 
@@ -34,6 +35,14 @@ workers, database storage and encryption.
   read is not a cancellation and does not clear pending state.
 - There is no exactly-once guarantee. A crash after Android consumes the result
   but before the package stores a copy can lose the image.
+- An interrupted or failed durable copy cannot be retried after a restart: the
+  journal schema does not retain the upstream source locator.
+- While an unacknowledged recovered candidate exists, the coordinator does not
+  perform another destructive upstream read.
+- A journal that is running from a backup generation is read-only until an
+  explicit journal recovery. No backup is restored automatically.
+- Cleanup never deletes unreferenced media. It reports those files for
+  reconciliation, because inventory alone cannot prove ownership.
 
 ## Development
 
