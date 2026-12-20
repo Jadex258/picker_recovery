@@ -14,5 +14,26 @@
   concurrent callers, classifies recovered payloads at a persisted instant and
   requires explicit acknowledgement. `retain` is the only keep operation;
   accept and discard delete owned media after persisting the decision. Cleanup
-  reports unreferenced media without deleting it. The platform adapter and
-  public coordinator export are not implemented yet.
+  reports unreferenced media without deleting it.
+- Real `image_picker` adapter. Android lost-data responses are normalized
+  without double counting the legacy single-file accessor, without truncating
+  multiple files and without trusting a type when an error contradicts it.
+  Unsupported platforms refuse lost-data reads without calling the plugin.
+- Public `PickerRecovery` API with `initialize`, `pickImage`,
+  `recoverLostData`, `inspectOutstanding`, `readMedia`, `accept`, `discard`,
+  `retain`, `abandon`, `recoverJournalFromBackup`, `cleanup` and `close`, plus
+  public recovery and cleanup reports.
+- Verified reads of durable media references. Invalid layouts, traversal,
+  symbolic-link escapes, missing files and unrelated references are rejected.
+- `accept` and `retain` now require a complete, readable durable copy and
+  return the new `ResolutionStatus.mediaUnavailable` otherwise. `discard`
+  remains available, and repeated resolutions stay idempotent.
+- Media read references are bound to the durable identity of the media root.
+  A reference issued by one root is refused by another, and a path and length
+  constructed by the caller are metadata, not a read handle.
+- `initialize`, explicit backup recovery and every call that reloads state
+  report `RecoveryStorageException` with an unsupported-version, corrupted or
+  unavailable reason instead of leaking internal journal exceptions. Original
+  files are preserved.
+- Dependencies: `image_picker` for picking and lost data, `path_provider` for
+  the default app-private storage root.

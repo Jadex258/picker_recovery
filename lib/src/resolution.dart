@@ -11,6 +11,14 @@ enum ResolutionStatus {
   /// No record has that identifier.
   notFound,
 
+  /// The candidate has no usable durable copy.
+  ///
+  /// The copy is incomplete, failed, unsupported or no longer readable, so
+  /// accepting or retaining it would report a recovery that carries no media.
+  /// Nothing was persisted. Discard the candidate, or recover again if the
+  /// upstream source still exists.
+  mediaUnavailable,
+
   /// The record was resolved, but owned media could not be deleted.
   mediaCleanupFailed,
 }

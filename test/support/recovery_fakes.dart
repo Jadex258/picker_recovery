@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:picker_recovery/src/coordinator/picker_adapter.dart';
 import 'package:picker_recovery/src/coordinator/recovery_coordinator.dart';
@@ -14,6 +15,62 @@ import 'package:picker_recovery/src/pick_source.dart';
 
 String joinPath(String base, String name) =>
     '$base${Platform.pathSeparator}$name';
+
+String? _currentAccount() {
+  if (!Platform.isWindows) {
+    return null;
+  }
+  final String? domain = Platform.environment['USERDOMAIN'];
+  final String? user = Platform.environment['USERNAME'];
+  if (user == null || user.isEmpty) {
+    return null;
+  }
+  return domain == null || domain.isEmpty ? user : '$domain\\$user';
+}
+
+/// Removes read permission from [file] for the current user.
+///
+/// Returns true only when a read attempt now fails. The caller must restore
+/// the permission with [restoreRead]. Returns false when the host cannot deny
+/// the read, for example when the test runs as root.
+Future<bool> denyRead(File file) async {
+  final ProcessResult result;
+  if (Platform.isWindows) {
+    final String? account = _currentAccount();
+    if (account == null) {
+      return false;
+    }
+    result = await Process.run('icacls', <String>[
+      file.path,
+      '/deny',
+      '$account:(RD)',
+    ]);
+  } else {
+    result = await Process.run('chmod', <String>['000', file.path]);
+  }
+  if (result.exitCode != 0) {
+    return false;
+  }
+  try {
+    await file.readAsBytes();
+    await restoreRead(file);
+    return false;
+  } on FileSystemException {
+    return true;
+  }
+}
+
+/// Restores ordinary read permission for [file].
+Future<void> restoreRead(File file) async {
+  if (Platform.isWindows) {
+    final String? account = _currentAccount();
+    if (account != null) {
+      await Process.run('icacls', <String>[file.path, '/remove:d', account]);
+    }
+  } else {
+    await Process.run('chmod', <String>['644', file.path]);
+  }
+}
 
 /// Mutable clock for deterministic time assertions.
 final class TestClock {
@@ -131,7 +188,11 @@ final class RecordingMediaStore implements MediaStore {
   final MediaStore inner;
   int copyCalls = 0;
   int deleteCalls = 0;
+  int canReadCalls = 0;
   MediaCleanupOutcome? forcedDeleteOutcome;
+  bool? forcedCanRead;
+  Object? canReadError;
+  Object? ownershipError;
   Object? deleteError;
   Object? existsError;
   Object? inventoryError;
@@ -168,6 +229,32 @@ final class RecordingMediaStore implements MediaStore {
   }
 
   @override
+  Future<Uint8List> read(StoredMedia media) => inner.read(media);
+
+  @override
+  Future<bool> canRead(StoredMedia media) async {
+    canReadCalls++;
+    final Object? error = canReadError;
+    if (error != null) {
+      throw error;
+    }
+    final bool? forced = forcedCanRead;
+    if (forced != null) {
+      return forced;
+    }
+    return inner.canRead(media);
+  }
+
+  @override
+  Future<String> ownershipId() {
+    final Object? error = ownershipError;
+    if (error != null) {
+      throw error;
+    }
+    return inner.ownershipId();
+  }
+
+  @override
   Future<MediaInventory> inventory() {
     final Object? error = inventoryError;
     if (error != null) {
@@ -187,6 +274,7 @@ final class FaultyJournalStore implements JournalStore {
   final JournalStore inner;
   Object? loadError;
   Object? updateError;
+  Object? recoverError;
   int? failUpdateIndex;
   int updates = 0;
 
@@ -215,7 +303,13 @@ final class FaultyJournalStore implements JournalStore {
   }
 
   @override
-  Future<JournalSnapshot> recoverFromBackup() => inner.recoverFromBackup();
+  Future<JournalSnapshot> recoverFromBackup() {
+    final Object? error = recoverError;
+    if (error != null) {
+      return Future<JournalSnapshot>.error(error);
+    }
+    return inner.recoverFromBackup();
+  }
 
   @override
   Future<void> close() => inner.close();

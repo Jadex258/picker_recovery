@@ -8,6 +8,8 @@ import 'package:picker_recovery/src/media/file_media_store.dart';
 import 'package:picker_recovery/src/media/media_exceptions.dart';
 import 'package:picker_recovery/src/media/media_store.dart';
 
+import 'support/recovery_fakes.dart';
+
 late Directory _sandbox;
 late Directory _mediaRoot;
 late Directory _sourceRoot;
@@ -997,7 +999,9 @@ void main() {
 
   group('fault phases', () {
     for (final MediaPhase phase in MediaPhase.values) {
-      if (phase == MediaPhase.beforeDelete) {
+      if (phase == MediaPhase.beforeDelete ||
+          phase == MediaPhase.beforeRead ||
+          phase == MediaPhase.afterRead) {
         continue;
       }
       test('a fault at ${phase.name} leaves a complete state', () async {
@@ -1321,6 +1325,187 @@ void main() {
     });
   });
 
+  group('read', () {
+    test('returns the durable bytes after the source is removed', () async {
+      final List<int> bytes = _pattern(37);
+      final File source = await _source('photo.jpg', bytes);
+      final FileMediaStore store = _store();
+      final StoredMedia media = await store.copyFrom(source.path);
+      await source.delete();
+
+      expect(await store.read(media), bytes);
+      await store.close();
+    });
+
+    test('rejects a foreign layout and a missing owned name', () async {
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'foreign/one.jpg', length: 1)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await expectLater(
+        store.read(
+          StoredMedia(
+            relativePath: 'objects/0123456789abcdef0123456789abcdef.media',
+            length: 1,
+          ),
+        ),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a length mismatch', () async {
+      final File source = await _source('photo.jpg', _pattern(10));
+      final FileMediaStore store = _store();
+      final StoredMedia media = await store.copyFrom(source.path);
+
+      await expectLater(
+        store.read(
+          StoredMedia(
+            relativePath: media.relativePath,
+            length: media.length + 1,
+          ),
+        ),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a directory at the media path', () async {
+      const String id = '0123456789abcdef0123456789abcdef';
+      await Directory(
+        _join(_join(_mediaRoot.path, kMediaObjectsDirectoryName), '$id.media'),
+      ).create(recursive: true);
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'objects/$id.media', length: 1)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a symbolic-link media path', () async {
+      const String id = '0123456789abcdef0123456789abcdef';
+      final File outside = File(_join(_sandbox.path, 'outside-read.jpg'));
+      await outside.writeAsBytes(_pattern(5));
+      await Directory(_join(_mediaRoot.path, kMediaObjectsDirectoryName))
+          .create(recursive: true);
+      if (!await _tryLink(_objectFile(id).path, outside.path)) {
+        markTestSkipped('symbolic links are not available on this runner');
+        return;
+      }
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'objects/$id.media', length: 5)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('rejects a symlinked objects directory', () async {
+      const String id = '0123456789abcdef0123456789abcdef';
+      final Directory outside = Directory(_join(_sandbox.path, 'outside-read'));
+      await outside.create();
+      await File(_join(outside.path, '$id.media')).writeAsBytes(_pattern(5));
+      await _mediaRoot.create();
+      if (!await _tryLink(
+        _join(_mediaRoot.path, kMediaObjectsDirectoryName),
+        outside.path,
+      )) {
+        markTestSkipped('symbolic links are not available on this runner');
+        return;
+      }
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.read(StoredMedia(relativePath: 'objects/$id.media', length: 5)),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('a denied read is not readable even though exists matches', () async {
+      final File source = await _source('photo.jpg', _pattern(9));
+      final FileMediaStore store = _store();
+      final StoredMedia media = await store.copyFrom(source.path);
+      final File file = _mediaFile(media);
+      final bool denied = await denyRead(file);
+      addTearDown(() => restoreRead(file));
+      if (!denied) {
+        markTestSkipped('read permission cannot be denied on this host');
+        return;
+      }
+
+      expect(await store.exists(media), isTrue);
+      expect(await store.canRead(media), isFalse);
+      await expectLater(
+        store.read(media),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await store.close();
+    });
+
+    test('a fault at a read phase leaves the file intact', () async {
+      final List<int> bytes = _pattern(37);
+      final File source = await _source('photo.jpg', bytes);
+      bool fail = false;
+      final FileMediaStore store = _store(
+        faults: (MediaPhase phase) {
+          if (fail &&
+              (phase == MediaPhase.beforeRead ||
+                  phase == MediaPhase.afterRead)) {
+            throw _InjectedFault(phase);
+          }
+        },
+      );
+      final StoredMedia media = await store.copyFrom(source.path);
+
+      fail = true;
+      await expectLater(store.read(media), throwsA(isA<_InjectedFault>()));
+      await expectLater(store.canRead(media), throwsA(isA<_InjectedFault>()));
+      fail = false;
+
+      expect(await store.read(media), bytes);
+      await store.close();
+    });
+
+    test('an unreadable owner identity is a root error', () async {
+      final FileMediaStore store = _store();
+      await store.ownershipId();
+      final File ownerFile = File(_join(_mediaRoot.path, kMediaOwnerFileName));
+      final bool denied = await denyRead(ownerFile);
+      addTearDown(() => restoreRead(ownerFile));
+      if (!denied) {
+        markTestSkipped('read permission cannot be denied on this host');
+        return;
+      }
+      final FileMediaStore reopened = _store();
+
+      await expectLater(
+        reopened.ownershipId(),
+        throwsA(isA<MediaRootException>()),
+      );
+      await reopened.close();
+      await store.close();
+    });
+
+    test('an owner identity that is not a regular file is refused', () async {
+      await Directory(_join(_mediaRoot.path, kMediaOwnerFileName))
+          .create(recursive: true);
+      final FileMediaStore store = _store();
+
+      await expectLater(
+        store.ownershipId(),
+        throwsA(isA<MediaRootException>()),
+      );
+      await store.close();
+    });
+  });
+
   group('inventory', () {
     test('is empty for a missing or empty root', () async {
       final FileMediaStore store = _store();
@@ -1368,6 +1553,39 @@ void main() {
       expect(inventory.committed, isEmpty);
       expect(inventory.incomplete, 1);
       expect(await outside.readAsBytes(), _pattern(5));
+    });
+  });
+
+  group('cross-store references', () {
+    test('a reference from one root is refused by another root', () async {
+      final Directory rootA = Directory(_join(_sandbox.path, 'media_a'));
+      final Directory rootB = Directory(_join(_sandbox.path, 'media_b'));
+      const String id = '0123456789abcdef0123456789abcdef';
+      final List<int> bytesA = _pattern(16, seed: 11);
+      final List<int> bytesB = _pattern(16, seed: 29);
+      final File sourceA = await _source('a.jpg', bytesA);
+      final File sourceB = await _source('b.jpg', bytesB);
+      final FileMediaStore storeA = FileMediaStore(
+        rootA,
+        objectIdGenerator: () => id,
+      );
+      final FileMediaStore storeB = FileMediaStore(
+        rootB,
+        objectIdGenerator: () => id,
+      );
+      final StoredMedia fromA = await storeA.copyFrom(sourceA.path);
+      final StoredMedia fromB = await storeB.copyFrom(sourceB.path);
+
+      // Same valid relative path and length, different bytes.
+      expect(fromA.relativePath, fromB.relativePath);
+      expect(fromA.length, fromB.length);
+      expect(await storeB.read(fromB), bytesB);
+      await expectLater(
+        storeB.read(fromA),
+        throwsA(isA<MediaReferenceException>()),
+      );
+      await storeA.close();
+      await storeB.close();
     });
   });
 

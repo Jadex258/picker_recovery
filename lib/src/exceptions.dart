@@ -57,3 +57,50 @@ final class RecoveryUnavailableException extends PickerRecoveryException {
   /// Machine-readable cause.
   final RecoveryUnavailableReason reason;
 }
+
+/// Why stored recovery state could not be used.
+enum RecoveryStorageFailure {
+  /// The journal was written by a newer schema version.
+  ///
+  /// The document is preserved untouched. Upgrade the package or move the
+  /// data aside deliberately; it is never treated as empty.
+  unsupportedVersion,
+
+  /// The journal is damaged and no trustworthy generation exists.
+  ///
+  /// The files are preserved. A damaged primary with a valid backup loads as
+  /// a degraded, read-only journal instead of throwing this.
+  corrupted,
+
+  /// The storage could not be read or resolved.
+  ///
+  /// This includes an unreadable journal, a failed write, an unusable media
+  /// root and a missing platform directory provider.
+  unavailable,
+}
+
+/// Stored recovery state could not be used.
+///
+/// The message is fixed and sanitized. Use [reason] to tell an unsupported
+/// future version from corruption or an I/O failure. Original files are never
+/// deleted or overwritten by this failure.
+final class RecoveryStorageException extends PickerRecoveryException {
+  /// Creates a storage failure for [reason].
+  const RecoveryStorageException(this.reason)
+    : super('picker recovery storage could not be used');
+
+  /// Machine-readable cause.
+  final RecoveryStorageFailure reason;
+}
+
+/// A durable media reference could not be read as a package-owned file.
+///
+/// The reference may have an invalid layout, escape the media root through
+/// traversal or a symbolic link, name a missing file, belong to another store
+/// or have a different length than recorded. The message never includes the
+/// path or any upstream metadata.
+final class MediaAccessException extends PickerRecoveryException {
+  /// Creates a media access failure.
+  const MediaAccessException()
+    : super('the media reference is not a readable package-owned file');
+}

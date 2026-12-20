@@ -61,6 +61,7 @@ void main() {
         ResolutionStatus.resolved,
         ResolutionStatus.alreadyResolved,
         ResolutionStatus.notFound,
+        ResolutionStatus.mediaUnavailable,
         ResolutionStatus.mediaCleanupFailed,
       ]);
 

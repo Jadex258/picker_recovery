@@ -3,10 +3,8 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:picker_recovery/picker_recovery.dart';
-import 'package:picker_recovery/src/coordinator/cleanup_report.dart';
 import 'package:picker_recovery/src/coordinator/picker_adapter.dart';
 import 'package:picker_recovery/src/coordinator/recovery_coordinator.dart';
-import 'package:picker_recovery/src/coordinator/recovery_report.dart';
 import 'package:picker_recovery/src/journal/file_journal_store.dart';
 import 'package:picker_recovery/src/journal/journal_exceptions.dart' as journal;
 import 'package:picker_recovery/src/journal/journal_records.dart';
@@ -82,6 +80,7 @@ CandidateRecord candidateFor(
   RequestRecord request, {
   String id = 'cand_a',
   StoredMedia? media,
+  CopyState? copyState,
   CandidateResolution resolution = CandidateResolution.unresolved,
   DateTime? resolvedAt,
 }) {
@@ -104,7 +103,8 @@ CandidateRecord candidateFor(
       ),
     ],
     media: media,
-    copyState: media == null ? CopyState.failed : CopyState.complete,
+    copyState:
+        copyState ?? (media == null ? CopyState.failed : CopyState.complete),
     resolution: resolution,
     resolvedAt: resolved,
     acceptedRequestId: resolution == CandidateResolution.accepted
@@ -218,11 +218,23 @@ void main() {
 
       await expectLater(
         harness.coordinator.initialize(),
-        throwsA(isA<journal.UnsupportedJournalVersionException>()),
+        throwsA(
+          isA<RecoveryStorageException>().having(
+            (RecoveryStorageException error) => error.reason,
+            'reason',
+            RecoveryStorageFailure.unsupportedVersion,
+          ),
+        ),
       );
       await expectLater(
         harness.coordinator.recoverLostData(),
-        throwsA(isA<journal.UnsupportedJournalVersionException>()),
+        throwsA(
+          isA<RecoveryStorageException>().having(
+            (RecoveryStorageException error) => error.reason,
+            'reason',
+            RecoveryStorageFailure.unsupportedVersion,
+          ),
+        ),
       );
 
       expect(harness.adapter.lostCalls, 0);
@@ -1111,6 +1123,297 @@ void main() {
       expect(report.blocked, RecoveryBlock.journalDegraded);
       expect(harness.adapter.lostCalls, 0);
     });
+
+    test('a pending copy is not accepted or retained', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create();
+      addTearDown(harness.dispose);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[
+          candidateFor(request, copyState: CopyState.pending),
+        ],
+      );
+      await harness.restart();
+
+      expect(
+        (await harness.coordinator.accept('cand_a', requestId: 'req_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+      expect(
+        (await harness.readJournal()).candidateById('cand_a')!.resolution,
+        CandidateResolution.unresolved,
+      );
+      expect(
+        (await harness.coordinator.discard('cand_a')).status,
+        ResolutionStatus.resolved,
+      );
+    });
+
+    test('a failed copy is not accepted or retained', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create();
+      addTearDown(harness.dispose);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request)],
+      );
+      await harness.restart();
+
+      expect(
+        (await harness.coordinator.accept('cand_a', requestId: 'req_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+    });
+
+    test('an unverifiable copy is not accepted or retained', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
+      await harness.restart(
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      harness.recordingMedia!.canReadError = const MediaReferenceException();
+
+      expect(
+        (await harness.coordinator.accept('cand_a', requestId: 'req_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+    });
+
+    test('a conflicting copy is never accepted as a recovery', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create();
+      addTearDown(harness.dispose);
+      await harness.seed(
+        candidates: <CandidateRecord>[
+          CandidateRecord(
+            id: 'cand_a',
+            recoveredAt: DateTime.utc(2026, 12, 20, 12, 30),
+            outcome: CandidateOutcome.conflicting,
+            copyState: CopyState.failed,
+          ),
+        ],
+      );
+      await harness.restart();
+
+      await expectLater(
+        harness.coordinator.accept('cand_a', requestId: 'req_any'),
+        throwsA(isA<ArgumentError>()),
+      );
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+      expect(
+        (await harness.coordinator.discard('cand_a')).status,
+        ResolutionStatus.resolved,
+      );
+    });
+
+    test(
+      'a complete record whose file is gone is not accepted or retained',
+      () async {
+        final CoordinatorHarness harness = await CoordinatorHarness.create();
+        addTearDown(harness.dispose);
+        final StoredMedia media = await seedMedia(harness);
+        final RequestRecord request = pendingRequest('req_a');
+        await harness.seed(
+          requests: <RequestRecord>[request],
+          candidates: <CandidateRecord>[candidateFor(request, media: media)],
+        );
+        await harness.restart();
+        await mediaFile(harness, media).delete();
+
+        expect(
+          (await harness.coordinator.accept(
+            'cand_a',
+            requestId: 'req_a',
+          )).status,
+          ResolutionStatus.mediaUnavailable,
+        );
+        expect(
+          (await harness.coordinator.retain('cand_a')).status,
+          ResolutionStatus.mediaUnavailable,
+        );
+        expect(
+          (await harness.readJournal()).candidateById('cand_a')!.resolution,
+          CandidateResolution.unresolved,
+        );
+        expect(
+          (await harness.coordinator.discard('cand_a')).status,
+          ResolutionStatus.resolved,
+        );
+      },
+    );
+
+    test(
+      'a consumed copy is already resolved, a never-completed one is not',
+      () async {
+        final CoordinatorHarness harness = await CoordinatorHarness.create();
+        addTearDown(harness.dispose);
+        final StoredMedia media = await seedMedia(harness);
+        await harness.seed(
+          candidates: <CandidateRecord>[
+            candidateFor(
+              pendingRequest('req_a'),
+              media: media,
+              resolution: CandidateResolution.retained,
+            ),
+          ],
+        );
+        await harness.restart();
+
+        expect(
+          (await harness.coordinator.retain('cand_a')).status,
+          ResolutionStatus.alreadyResolved,
+        );
+        expect(
+          (await harness.coordinator.accept(
+            'cand_a',
+            requestId: 'req_a',
+          )).status,
+          ResolutionStatus.alreadyResolved,
+        );
+      },
+    );
+
+    test('a copy that cannot be read is not accepted', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create();
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
+      await harness.restart();
+      final File file = mediaFile(harness, media);
+      final bool denied = await denyRead(file);
+      addTearDown(() => restoreRead(file));
+      if (!denied) {
+        markTestSkipped('read permission cannot be denied on this host');
+        return;
+      }
+
+      // Metadata matches, but the bytes cannot be read.
+      expect(await harness.media.exists(media), isTrue);
+      await expectLater(
+        harness.coordinator.readMedia(media),
+        throwsA(isA<MediaAccessException>()),
+      );
+
+      final ResolutionResult result = await harness.coordinator.accept(
+        'cand_a',
+        requestId: 'req_a',
+      );
+
+      expect(result.status, ResolutionStatus.mediaUnavailable);
+      JournalState state = await harness.readJournal();
+      expect(state.requestById('req_a')!.status, RequestStatus.pending);
+      expect(
+        state.candidateById('cand_a')!.resolution,
+        CandidateResolution.unresolved,
+      );
+      expect((await harness.inventory()).committed, contains(media));
+
+      // A reconstructed owner sees the same refusal while the denial lasts.
+      await harness.restart();
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+
+      // Restoring readability allows the normal resolution, once.
+      await restoreRead(file);
+      expect(
+        (await harness.coordinator.accept('cand_a', requestId: 'req_a')).status,
+        ResolutionStatus.resolved,
+      );
+      expect(
+        (await harness.coordinator.accept('cand_a', requestId: 'req_a')).status,
+        ResolutionStatus.alreadyResolved,
+      );
+    });
+
+    test('a copy that cannot be read can still be discarded', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create();
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
+      await harness.restart();
+      final File file = mediaFile(harness, media);
+      final bool denied = await denyRead(file);
+      addTearDown(() => restoreRead(file));
+      if (!denied) {
+        markTestSkipped('read permission cannot be denied on this host');
+        return;
+      }
+
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.mediaUnavailable,
+      );
+      expect(
+        (await harness.coordinator.discard('cand_a')).status,
+        ResolutionStatus.resolved,
+      );
+      await expectLater(
+        harness.coordinator.readMedia(media),
+        throwsA(isA<MediaAccessException>()),
+      );
+    });
+
+    test('retain keeps a readable copy and stays idempotent', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create();
+      addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
+      final RequestRecord request = pendingRequest('req_a');
+      await harness.seed(
+        requests: <RequestRecord>[request],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
+      await harness.restart();
+
+      final ResolutionResult retained = await harness.coordinator.retain(
+        'cand_a',
+      );
+
+      expect(retained.status, ResolutionStatus.resolved);
+      expect(retained.media, media);
+      expect(await harness.coordinator.readMedia(media), isNotEmpty);
+      expect(
+        (await harness.coordinator.retain('cand_a')).status,
+        ResolutionStatus.alreadyResolved,
+      );
+      expect(
+        (await harness.coordinator.discard('cand_a')).status,
+        ResolutionStatus.alreadyResolved,
+      );
+      expect(await harness.coordinator.readMedia(media), isNotEmpty);
+    });
   });
 
   group('cleanup', () {
@@ -1485,6 +1788,32 @@ void main() {
         isNotNull,
       );
     });
+
+    test('removes a discarded request tombstone after retention', () async {
+      final DateTime now = DateTime.utc(2026, 12, 20, 12);
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        now: now,
+      );
+      addTearDown(harness.dispose);
+      await harness.seed(
+        requests: <RequestRecord>[
+          RequestRecord(
+            id: 'req_discarded',
+            source: PickSource.gallery,
+            context: PickContext(key: 'draft/discarded'),
+            requestedAt: now.subtract(const Duration(days: 9)),
+            expiresAt: now.subtract(const Duration(days: 8)),
+            status: RequestStatus.discarded,
+            closedAt: now.subtract(const Duration(days: 8)),
+          ),
+        ],
+      );
+      await harness.restart();
+
+      final CleanupReport report = await harness.coordinator.cleanup();
+
+      expect(report.removedRequestIds, <String>['req_discarded']);
+    });
   });
 
   group('failure boundaries', () {
@@ -1638,8 +1967,11 @@ void main() {
     test('accept works for a context whose request was cleaned up', () async {
       final CoordinatorHarness harness = await CoordinatorHarness.create();
       addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
       final RequestRecord request = pendingRequest('req_gone');
-      await harness.seed(candidates: <CandidateRecord>[candidateFor(request)]);
+      await harness.seed(
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
+      );
       await harness.restart();
 
       final ResolutionResult result = await harness.coordinator.accept(
@@ -1920,10 +2252,11 @@ void main() {
     test('a journal that becomes degraded during accept is reported', () async {
       final CoordinatorHarness harness = await CoordinatorHarness.create();
       addTearDown(harness.dispose);
+      final StoredMedia media = await seedMedia(harness);
       final RequestRecord request = pendingRequest('req_a');
       await harness.seed(
         requests: <RequestRecord>[request],
-        candidates: <CandidateRecord>[candidateFor(request)],
+        candidates: <CandidateRecord>[candidateFor(request, media: media)],
       );
       await harness.restart(
         wrapJournal: (JournalStore inner) => FaultyJournalStore(inner),
@@ -1936,6 +2269,52 @@ void main() {
         throwsA(isA<RecoveryUnavailableException>()),
       );
     });
+
+    test('an unusable media identity is a public storage error', () async {
+      final CoordinatorHarness harness = await CoordinatorHarness.create(
+        initialize: false,
+        wrapMedia: (MediaStore inner) => RecordingMediaStore(inner),
+      );
+      addTearDown(harness.dispose);
+      harness.recordingMedia!.ownershipError = const MediaRootException();
+
+      await expectLater(
+        harness.coordinator.initialize(),
+        throwsA(
+          isA<RecoveryStorageException>().having(
+            (RecoveryStorageException error) => error.reason,
+            'reason',
+            RecoveryStorageFailure.unavailable,
+          ),
+        ),
+      );
+    });
+
+    test(
+      'a failed explicit backup recovery is a public storage error',
+      () async {
+        final CoordinatorHarness harness = await CoordinatorHarness.create(
+          wrapJournal: (JournalStore inner) => FaultyJournalStore(inner),
+        );
+        addTearDown(harness.dispose);
+        harness.faultyJournal!.recoverError =
+            const journal.UnsupportedJournalVersionException(
+              foundVersion: 99,
+              supportedVersion: 1,
+            );
+
+        await expectLater(
+          harness.coordinator.recoverJournalFromBackup(),
+          throwsA(
+            isA<RecoveryStorageException>().having(
+              (RecoveryStorageException error) => error.reason,
+              'reason',
+              RecoveryStorageFailure.unsupportedVersion,
+            ),
+          ),
+        );
+      },
+    );
 
     test('unreferenced media is never passed to the media store', () async {
       final CoordinatorHarness harness = await CoordinatorHarness.create(
@@ -1982,6 +2361,7 @@ void main() {
 
         final CleanupReport first = await harness.coordinator.cleanup();
         expect(first.removedCandidateIds, <String>['cand_retained']);
+        expect(await harness.coordinator.readMedia(media), <int>[9, 8, 7, 6]);
         expect(await mediaFile(harness, media).readAsBytes(), <int>[
           9,
           8,
@@ -1994,6 +2374,7 @@ void main() {
         final CleanupReport third = await harness.coordinator.cleanup();
         expect(second.unreferencedMedia, contains(media));
         expect(third.unreferencedMedia, contains(media));
+        expect(await harness.coordinator.readMedia(media), <int>[9, 8, 7, 6]);
         expect(await mediaFile(harness, media).readAsBytes(), <int>[
           9,
           8,
@@ -2002,6 +2383,7 @@ void main() {
         ]);
 
         await harness.restart();
+        expect(await harness.coordinator.readMedia(media), <int>[9, 8, 7, 6]);
         expect(await mediaFile(harness, media).readAsBytes(), <int>[
           9,
           8,
@@ -2024,6 +2406,10 @@ void main() {
 
       final CleanupReport before = await harness.coordinator.cleanup();
       expect(before.unreferencedMedia, isNot(contains(media)));
+      expect(
+        await harness.coordinator.readMedia(media),
+        await source.readAsBytes(),
+      );
       expect(
         await mediaFile(harness, media).readAsBytes(),
         await source.readAsBytes(),
@@ -2052,6 +2438,10 @@ void main() {
 
       final CleanupReport before = await harness.coordinator.cleanup();
       expect(before.unreferencedMedia, isNot(contains(media)));
+      expect(
+        await harness.coordinator.readMedia(media),
+        await source.readAsBytes(),
+      );
       expect(
         await mediaFile(harness, media).readAsBytes(),
         await source.readAsBytes(),

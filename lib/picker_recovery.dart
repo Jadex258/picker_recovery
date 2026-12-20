@@ -8,9 +8,12 @@
 library;
 
 export 'src/candidate.dart';
+export 'src/coordinator/cleanup_report.dart';
+export 'src/coordinator/recovery_report.dart';
 export 'src/exceptions.dart';
 export 'src/media.dart';
 export 'src/pick_context.dart';
 export 'src/pick_outcome.dart';
 export 'src/pick_source.dart';
+export 'src/picker_recovery.dart';
 export 'src/resolution.dart';
