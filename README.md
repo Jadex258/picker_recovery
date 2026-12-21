@@ -3,6 +3,36 @@
 Recovers a single image picked from the camera or the gallery when Android
 killed the host process before the result reached the app.
 
+## The failure it solves
+
+Android can destroy your app while the camera or photo picker is in front.
+When the picker returns, `image_picker` may have the result in a process-local
+cache that no longer belongs to a live Dart isolate. A normal `await
+pickImage(...)` is gone with the dead process, and the photo appears lost.
+
+`picker_recovery` journals the request before launching the picker, keeps
+durable state across the restart, and exposes the lost result as a
+**candidate** that your app can inspect, confirm and accept:
+
+```dart
+import 'package:picker_recovery/picker_recovery.dart';
+
+Future<void> recoverAfterRestart(PickerRecovery recovery) async {
+  await recovery.initialize();
+
+  // Explicit and destructive: only after a user action or a documented retry.
+  final RecoveryReport report = await recovery.recoverLostData();
+  if (report.upstreamEmpty) {
+    // Not a cancellation. Pending work is kept.
+    return;
+  }
+  for (final RecoveredCandidate candidate in report.outstanding) {
+    // Check the account and draft, show the preview, ask the user.
+    // A candidate context is a hint, never proof.
+  }
+}
+```
+
 ## Status
 
 Early development, version 0.1.0. The package is not published on pub.dev
@@ -20,7 +50,23 @@ recovery journal, the durable media store, the recovery coordinator, a real
 
 ## Usage
 
-Add the repository as a path or git dependency (it is not on pub.dev).
+This package is not on pub.dev. Add this checkout as a path dependency:
+
+```yaml
+dependencies:
+  picker_recovery:
+    path: ../picker_recovery
+```
+
+Or use the repository as a git dependency at a reviewed commit:
+
+```yaml
+dependencies:
+  picker_recovery:
+    git:
+      url: https://github.com/Jadex258/picker_recovery.git
+      ref: e023c15c7e6d4f6f2baae693eca8aaad4018f1c1
+```
 
 ### Open the owner once
 
@@ -129,6 +175,93 @@ pending request without resolving an outstanding candidate.
 `cleanup()` removes expired tombstones, reports unreferenced media and never
 deletes it.
 
+A retained reference is caller data. Keep it unconfirmed until a retain call
+you witnessed succeeds for the same candidate and returns the same
+`relativePath`, `length` and `ownerId`. Reading the bytes does not prove that
+ownership moved: an outstanding candidate is still package-owned.
+
+```dart
+Future<void> retainSafely(PickerRecovery recovery, String candidateId) async {
+  final ResolutionResult result = await recovery.retain(candidateId);
+  if (result.status == ResolutionStatus.resolved) {
+    final StoredMedia media = result.media!;
+    // Save relativePath, length and ownerId together, then mark it confirmed.
+    print('${media.relativePath} ${media.length} ${media.ownerId}');
+  } else if (result.status == ResolutionStatus.alreadyResolved) {
+    // This does not prove that retain transferred the file.
+    print('Retention is unconfirmed');
+  }
+}
+```
+
+### Accept, discard or retain
+
+The three decisions are deliberate and terminal for the candidate:
+
+| Decision | What it does | Media |
+| --- | --- | --- |
+| `accept(candidateId, requestId: ...)` | Acknowledges the image for one explicitly chosen request | Package copy deleted after the decision is persisted |
+| `discard(candidateId)` | Rejects the image | Package copy deleted |
+| `retain(candidateId)` | Transfers the image to the caller | Kept; the package never deletes it |
+
+Save any bytes you need before `accept` or `discard`. `retain` returns a
+`StoredMedia`; persist `relativePath`, `length` and `ownerId` together or you
+will only have metadata after a restart. A repeated call returns
+`alreadyResolved` and does not repeat media work.
+
+### Check the host before associating
+
+The package cannot see your account or your drafts. Before calling `accept`,
+check that the signed-in account, draft existence, draft revision and field
+ownership still match the candidate context, then ask the user. A context is a
+hint, not a match.
+
+## Example app
+
+[`example/`](example) is a runnable Android app that attaches a receipt to one
+of two expense drafts. It shows normal ephemeral picks, explicit lost-data
+recovery, candidate review, host checks at confirmation, durable host storage,
+discard, retain and abandonment.
+
+Before a destructive decision the example writes the receipt bytes and a small
+record of the image, chosen request and target draft to host storage. `accept`
+runs only after both writes succeed. If the host index cannot be updated after
+`accept`, the saved copy stays listed for an explicit retry, attach or delete;
+it is never removed automatically. A crash between the host byte write and the
+metadata write can leave an unreferenced file, and a package decision followed
+by a failed host write needs one deliberate reconciliation. The example does
+not claim exactly-once delivery or a transaction across the two stores.
+
+```sh
+cd example
+flutter pub get
+flutter test
+flutter run -d <android-device-id>
+```
+
+## Android process-death walkthrough
+
+This is the short, reproducible shape used during development. It needs an
+Android emulator or device and the example app.
+
+1. Start the example, select a draft and tap **Attach receipt (gallery)**.
+2. While the picker is open, background the host and kill the app process with
+   `adb shell am kill --user 0 com.jadex.picker_recovery_example`. Verify with
+   `adb shell pidof com.jadex.picker_recovery_example` that it is gone.
+3. Return to the picker task, choose a photo, then return to the app.
+4. Tap **Check for lost pick**. An empty result means "not yet": pending work
+   stays and another explicit check is offered.
+5. Review the candidate, choose one context, compare the preview with the
+   active draft and confirm. The app saves the bytes to host storage before it
+   accepts.
+
+On API 35 the gallery picker is a translucent sheet. Returning to it recreates
+the host **behind** the picker before the photo is selected. The camera is full
+screen, so there the host is absent until the shutter and confirmation. An
+activity recreation control was attempted but was inconclusive; it is not
+evidence of process death. These observations come from one API 35 emulator,
+not a physical device.
+
 ## Ownership
 
 One `PickerRecovery` instance owns one private root. One application process
@@ -185,7 +318,8 @@ imported by the package.
 
 The declared SDK constraints are Dart `^3.13.0` and Flutter `>=3.47.0`.
 Development and CI have only been verified with Flutter 3.47.5 (Dart 3.13.4);
-other versions inside the declared range are not tested.
+other versions inside the declared range are not tested. Android observations
+come from one API 35 `google_apis/x86_64` emulator, not physical devices.
 
 ```sh
 flutter pub get
@@ -193,10 +327,24 @@ dart format --output=none --set-exit-if-changed .
 flutter analyze --fatal-infos
 flutter test
 flutter test --coverage
+
+cd example
+flutter pub get
+flutter analyze --fatal-infos
+flutter test
+flutter build apk --debug
 ```
 
-Continuous integration runs the same checks for pull requests targeting
-`main`, pushes to `main` and manual dispatches (`.github/workflows/ci.yml`).
+Continuous integration runs the package checks and the example checks for pull
+requests targeting `main`, pushes to `main` and manual dispatches
+(`.github/workflows/ci.yml`).
+
+## Tested versions
+
+- Flutter 3.47.5, Dart 3.13.4
+- `image_picker` 1.2.4, `image_picker_android` 0.8.13+25
+- `path_provider` 2.1.7, `path_provider_android` 2.3.2
+- Android 15 / API 35 emulator (`google_apis`, x86_64)
 
 ## License
 

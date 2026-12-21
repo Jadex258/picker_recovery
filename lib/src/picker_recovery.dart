@@ -170,6 +170,10 @@ final class PickerRecovery {
   /// restart, never at startup automatically. An empty read is not a
   /// cancellation and preserves pending state. Concurrent callers share one
   /// read.
+  ///
+  /// Recovery can run before the picker's activity-result handler stores the
+  /// result. Treat an empty report as "not yet", keep the pending request and
+  /// offer an explicit retry after the UI resumes.
   Future<RecoveryReport> recoverLostData() async => _ready.recoverLostData();
 
   /// Reads outstanding state without touching upstream.

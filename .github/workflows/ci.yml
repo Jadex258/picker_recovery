@@ -43,3 +43,15 @@ jobs:
 
       - name: Test
         run: flutter test
+
+      - name: Resolve example dependencies
+        working-directory: example
+        run: flutter pub get
+
+      - name: Analyze example
+        working-directory: example
+        run: flutter analyze --fatal-infos
+
+      - name: Test example
+        working-directory: example
+        run: flutter test

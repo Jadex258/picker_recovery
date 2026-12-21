@@ -1,10 +1,19 @@
 /// Recovering a camera or gallery pick that Android lost when the host
 /// process died before the result reached the app.
 ///
-/// The package never claims that a recovered file is proven to belong to a
-/// request. A recovered payload is a candidate with zero or more correlation
-/// contexts, and the application must confirm an association with the user
-/// before accepting it.
+/// The package journals a pick before the platform picker opens. After a
+/// restart the app can inspect that durable state and explicitly read the
+/// lost picker result. A recovered payload is a candidate with zero or more
+/// correlation contexts: the package never claims that the file is proven to
+/// belong to a request. The application must check its account, draft and
+/// field, show a preview and ask the user before accepting an association.
+///
+/// Android lost-data recovery needs one app-wide picker owner. Do not call
+/// `image_picker` directly or create a second recovery owner in the same
+/// process, even with a different storage root.
+///
+/// See `README.md` for the public contract and `example/` for a runnable
+/// Android receipt app.
 library;
 
 export 'src/candidate.dart';
