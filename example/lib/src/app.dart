@@ -190,6 +190,7 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                     ? null
                     : (bool selected) {
                         if (selected) {
+                          ScaffoldMessenger.of(context).hideCurrentSnackBar();
                           controller.selectDraft(draft.id);
                         }
                       },
@@ -619,7 +620,10 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                           key: Key('verify-retained-${reference.candidateId}'),
                           onPressed: controller.busy
                               ? null
-                              : () => controller.readRetained(reference),
+                              : () => _runRetainedAction(
+                                  context,
+                                  () => controller.readRetained(reference),
+                                ),
                           child: const Text('Verify'),
                         ),
                         if (!reference.confirmed &&
@@ -631,7 +635,10 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                             key: Key('retry-retained-${reference.candidateId}'),
                             onPressed: controller.busy
                                 ? null
-                                : () => controller.retryRetain(reference),
+                                : () => _runRetainedAction(
+                                    context,
+                                    () => controller.retryRetain(reference),
+                                  ),
                             child: const Text('Retry retain'),
                           ),
                         TextButton(
@@ -810,9 +817,37 @@ class _ReceiptHomeState extends State<ReceiptHome> {
         ],
       ),
     );
-    if (confirmed == true) {
-      await controller.forgetRetained(reference);
+    if (confirmed == true && context.mounted) {
+      await _runRetainedAction(
+        context,
+        () => controller.forgetRetained(reference),
+      );
     }
+  }
+
+  /// Shows the outcome of a retained-reference action next to the action,
+  /// without relying on the status card at the top of the scrolled page.
+  Future<void> _runRetainedAction(
+    BuildContext context,
+    Future<void> Function() action,
+  ) async {
+    await action();
+    if (!context.mounted) {
+      return;
+    }
+    final String? message = controller.error ?? controller.status;
+    if (message == null || message.isEmpty) {
+      return;
+    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          key: const Key('retention-action-feedback'),
+          behavior: SnackBarBehavior.floating,
+          content: Semantics(liveRegion: true, child: Text(message)),
+        ),
+      );
   }
 
   Widget _explanation(BuildContext context) {
