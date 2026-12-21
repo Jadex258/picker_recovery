@@ -37,3 +37,13 @@
   files are preserved.
 - Dependencies: `image_picker` for picking and lost data, `path_provider` for
   the default app-private storage root.
+- Runnable Android example under `example/`: two fictional expense drafts, one
+  app-wide owner, explicit lost-pick checks, candidate review with host checks
+  at confirmation, host-owned durable storage before accept, discard, retain
+  with the full media reference, and explicit abandonment. The example has its
+  own widget and controller tests, and CI runs them from `example/`.
+- Documentation now leads with the failure the package solves, gives a minimal
+  runnable flow and exact unpublished-checkout installation commands, and
+  explains recovery timing, candidate checks, mutually exclusive decisions,
+  degraded storage, platform support, the loss window and the API 35 emulator
+  observations.

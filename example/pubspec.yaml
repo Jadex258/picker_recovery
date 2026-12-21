@@ -1,0 +1,22 @@
+name: receipt_example
+description: "Android example for picker_recovery: attach a receipt to one of two expense drafts."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.13.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  picker_recovery:
+    path: ../
+  path_provider: ^2.1.7
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
