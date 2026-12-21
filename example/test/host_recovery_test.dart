@@ -23,7 +23,7 @@ void main() {
   late ReceiptController controller;
 
   setUp(() async {
-    temporary = await Directory.systemTemp.createTemp('w10-host-recovery-');
+    temporary = await Directory.systemTemp.createTemp('receipt-host-test-');
     hostRoot = Directory('${temporary.path}/host');
     hostStore = HostStore(hostRoot, installId: 'host-1');
     await hostStore.load();
