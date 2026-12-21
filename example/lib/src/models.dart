@@ -98,15 +98,22 @@ final class RetainedReference {
     required this.length,
     required this.ownerId,
     required this.retainedAt,
+    this.confirmed = true,
   });
 
-  factory RetainedReference.fromMedia(String candidateId, StoredMedia media) {
+  factory RetainedReference.fromMedia(
+    String candidateId,
+    StoredMedia media, {
+    bool confirmed = true,
+    DateTime? retainedAt,
+  }) {
     return RetainedReference(
       candidateId: candidateId,
       relativePath: media.relativePath,
       length: media.length,
       ownerId: media.ownerId,
-      retainedAt: DateTime.now().toUtc(),
+      retainedAt: retainedAt ?? DateTime.now().toUtc(),
+      confirmed: confirmed,
     );
   }
 
@@ -117,6 +124,7 @@ final class RetainedReference {
       length: json['length'] as int,
       ownerId: json['ownerId'] as String?,
       retainedAt: DateTime.parse(json['retainedAt'] as String),
+      confirmed: json['confirmed'] as bool? ?? true,
     );
   }
 
@@ -128,8 +136,29 @@ final class RetainedReference {
   final String? ownerId;
   final DateTime retainedAt;
 
+  /// False while the package's transfer has not been confirmed by the host.
+  /// The reference is still complete and may be readable.
+  final bool confirmed;
+
   StoredMedia toMedia() =>
       StoredMedia(relativePath: relativePath, length: length, ownerId: ownerId);
+
+  bool sameAs(RetainedReference other) =>
+      candidateId == other.candidateId &&
+      relativePath == other.relativePath &&
+      length == other.length &&
+      ownerId == other.ownerId;
+
+  RetainedReference copyWith({bool? confirmed}) {
+    return RetainedReference(
+      candidateId: candidateId,
+      relativePath: relativePath,
+      length: length,
+      ownerId: ownerId,
+      retainedAt: retainedAt,
+      confirmed: confirmed ?? this.confirmed,
+    );
+  }
 
   Map<String, Object?> toJson() => <String, Object?>{
     'candidateId': candidateId,
@@ -137,6 +166,97 @@ final class RetainedReference {
     'length': length,
     'ownerId': ownerId,
     'retainedAt': retainedAt.toIso8601String(),
+    'confirmed': confirmed,
+  };
+}
+
+/// A recovered receipt whose bytes and metadata are both durable in host
+/// storage before the package's destructive `accept`.
+///
+/// The record is enough to reconcile the saved copy after a restart: it keeps
+/// the package candidate, the request the user chose, the target draft and the
+/// host installation that made the decision.
+final class StagedAttachment {
+  const StagedAttachment({
+    required this.id,
+    required this.candidateId,
+    required this.requestId,
+    required this.draftId,
+    required this.draftRevision,
+    required this.installId,
+    required this.relativePath,
+    required this.length,
+    required this.stagedAt,
+  });
+
+  factory StagedAttachment.fromRecord(
+    AttachmentRecord record, {
+    required String candidateId,
+    required String requestId,
+    required int draftRevision,
+    required String installId,
+    DateTime? stagedAt,
+  }) {
+    return StagedAttachment(
+      id: record.id,
+      candidateId: candidateId,
+      requestId: requestId,
+      draftId: record.draftId,
+      draftRevision: draftRevision,
+      installId: installId,
+      relativePath: record.relativePath,
+      length: record.length,
+      stagedAt: stagedAt ?? DateTime.now().toUtc(),
+    );
+  }
+
+  factory StagedAttachment.fromJson(Map<String, Object?> json) {
+    return StagedAttachment(
+      id: json['id'] as String,
+      candidateId: json['candidateId'] as String,
+      requestId: json['requestId'] as String,
+      draftId: json['draftId'] as String,
+      draftRevision: json['draftRevision'] as int,
+      installId: json['installId'] as String,
+      relativePath: json['relativePath'] as String,
+      length: json['length'] as int,
+      stagedAt: DateTime.parse(json['stagedAt'] as String),
+    );
+  }
+
+  /// Same value as the attachment id that will be written on success.
+  final String id;
+  final String candidateId;
+  final String requestId;
+  final String draftId;
+  final int draftRevision;
+  final String installId;
+  final String relativePath;
+  final int length;
+  final DateTime stagedAt;
+
+  /// A handle for [HostStorage.readAttachment] and delete.
+  AttachmentRecord toAttachment() => AttachmentRecord(
+    id: id,
+    draftId: draftId,
+    relativePath: relativePath,
+    length: length,
+    savedAt: stagedAt,
+    source: 'recovered',
+    candidateId: candidateId,
+    requestId: requestId,
+  );
+
+  Map<String, Object?> toJson() => <String, Object?>{
+    'id': id,
+    'candidateId': candidateId,
+    'requestId': requestId,
+    'draftId': draftId,
+    'draftRevision': draftRevision,
+    'installId': installId,
+    'relativePath': relativePath,
+    'length': length,
+    'stagedAt': stagedAt.toIso8601String(),
   };
 }
 
@@ -147,6 +267,7 @@ final class HostState {
     required this.activeDraftId,
     required this.attachments,
     required this.retained,
+    this.staged = const <StagedAttachment>[],
   });
 
   factory HostState.fresh() {
@@ -163,17 +284,22 @@ final class HostState {
   final List<AttachmentRecord> attachments;
   final List<RetainedReference> retained;
 
+  /// Recovered copies saved before a destructive decision, not yet attached.
+  final List<StagedAttachment> staged;
+
   HostState copyWith({
     String? installId,
     String? activeDraftId,
     List<AttachmentRecord>? attachments,
     List<RetainedReference>? retained,
+    List<StagedAttachment>? staged,
   }) {
     return HostState(
       installId: installId ?? this.installId,
       activeDraftId: activeDraftId ?? this.activeDraftId,
       attachments: attachments ?? this.attachments,
       retained: retained ?? this.retained,
+      staged: staged ?? this.staged,
     );
   }
 
@@ -185,6 +311,9 @@ final class HostState {
         .toList(),
     'retained': retained
         .map((RetainedReference reference) => reference.toJson())
+        .toList(),
+    'staged': staged
+        .map((StagedAttachment attachment) => attachment.toJson())
         .toList(),
   };
 
@@ -202,6 +331,12 @@ final class HostState {
           .map(
             (Object? value) =>
                 RetainedReference.fromJson(value! as Map<String, Object?>),
+          )
+          .toList(),
+      staged: (json['staged'] as List<Object?>? ?? const <Object?>[])
+          .map(
+            (Object? value) =>
+                StagedAttachment.fromJson(value! as Map<String, Object?>),
           )
           .toList(),
     );

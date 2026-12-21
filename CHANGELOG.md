@@ -40,8 +40,11 @@
 - Runnable Android example under `example/`: two fictional expense drafts, one
   app-wide owner, explicit lost-pick checks, candidate review with host checks
   at confirmation, host-owned durable storage before accept, discard, retain
-  with the full media reference, and explicit abandonment. The example has its
-  own widget and controller tests, and CI runs them from `example/`.
+  with the full media reference, and explicit abandonment. A staged host record
+  keeps the bytes, chosen request and draft identity across a failed accept or
+  host index write, and an explicit reconciliation path replaces automatic
+  deletion. Kept references stay marked unconfirmed until verified. The example
+  has its own widget and controller tests, and CI runs them from `example/`.
 - Documentation now leads with the failure the package solves, gives a minimal
   runnable flow and exact unpublished-checkout installation commands, and
   explains recovery timing, candidate checks, mutually exclusive decisions,

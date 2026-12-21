@@ -124,6 +124,8 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                       const SizedBox(height: 12),
                       _attachmentsCard(context),
                       const SizedBox(height: 12),
+                      _stagedCard(context),
+                      const SizedBox(height: 12),
                       _retainedCard(context),
                       const SizedBox(height: 12),
                       _explanation(context),
@@ -562,42 +564,245 @@ class _ReceiptHomeState extends State<ReceiptHome> {
   }
 
   Widget _retainedCard(BuildContext context) {
+    final ThemeData theme = Theme.of(context);
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text('Kept copies', style: Theme.of(context).textTheme.titleMedium),
+            Text('Kept copies', style: theme.textTheme.titleMedium),
             const SizedBox(height: 4),
             const Text(
-              'Retain transfers the file to the host and never deletes it. '
+              'Retain transfers responsibility for the existing file to the '
+              'host. The file stays in place and the package never deletes it. '
               'The full reference, including the owner id, is saved here. '
-              'A path and length alone are not a read handle.',
+              'A path and length alone are not a read handle. Retain does not '
+              'close the pending request: accept, discard or abandon it '
+              'separately.',
             ),
             for (final RetainedReference reference in controller.retained)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.inventory_2_outlined),
-                title: Text(
-                  '${reference.length} bytes · '
-                  'owner ${reference.ownerId == null ? 'missing' : _short(reference.ownerId!)}',
-                ),
-                subtitle: Text(
-                  '${reference.relativePath} · kept '
-                  '${reference.retainedAt.toLocal()}',
-                ),
-                trailing: TextButton(
-                  onPressed: controller.busy
-                      ? null
-                      : () => controller.readRetained(reference),
-                  child: const Text('Verify'),
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Row(
+                      children: <Widget>[
+                        const Icon(Icons.inventory_2_outlined),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${reference.length} bytes · '
+                            'owner ${reference.ownerId == null ? 'missing' : _short(reference.ownerId!)}',
+                          ),
+                        ),
+                        if (!reference.confirmed)
+                          const Chip(label: Text('Unconfirmed')),
+                      ],
+                    ),
+                    Text(
+                      '${reference.relativePath} · kept '
+                      '${reference.retainedAt.toLocal()}',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      children: <Widget>[
+                        TextButton(
+                          onPressed: controller.busy
+                              ? null
+                              : () => controller.readRetained(reference),
+                          child: const Text('Verify'),
+                        ),
+                        if (!reference.confirmed)
+                          FilledButton.tonal(
+                            key: Key(
+                              'confirm-retained-${reference.candidateId}',
+                            ),
+                            onPressed: controller.busy
+                                ? null
+                                : () => controller.confirmRetained(reference),
+                            child: const Text('Confirm reference'),
+                          ),
+                        TextButton(
+                          key: Key('forget-retained-${reference.candidateId}'),
+                          onPressed: controller.busy
+                              ? null
+                              : () =>
+                                    _confirmForgetRetained(context, reference),
+                          child: const Text('Remove reference'),
+                        ),
+                      ],
+                    ),
+                  ],
                 ),
               ),
           ],
         ),
       ),
     );
+  }
+
+  Widget _stagedCard(BuildContext context) {
+    final List<StagedAttachment> staged = controller.staged;
+    if (staged.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final ThemeData theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: <Widget>[
+            Text(
+              'Saved copies awaiting reconciliation',
+              style: theme.textTheme.titleMedium,
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'These bytes and their metadata are durable in host storage. '
+              'If the package already resolved the image, adding the copy is '
+              'an explicit host decision. It is never attached silently.',
+            ),
+            for (final StagedAttachment stage in staged) ...<Widget>[
+              const Divider(),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.inventory_2_outlined),
+                title: Text('${stage.length} bytes · ${stage.relativePath}'),
+                subtitle: Text(
+                  'Image ${_short(stage.candidateId)} · request '
+                  '${_short(stage.requestId)} · draft ${stage.draftId}',
+                ),
+              ),
+              Wrap(
+                spacing: 8,
+                children: <Widget>[
+                  if (controller.candidates.any(
+                    (CandidateView view) =>
+                        view.candidate.id == stage.candidateId,
+                  ))
+                    FilledButton.tonal(
+                      key: Key('retry-staged-${stage.id}'),
+                      onPressed: controller.busy
+                          ? null
+                          : () => controller.retryStaged(stage.id),
+                      child: const Text('Retry attach'),
+                    )
+                  else
+                    FilledButton.tonal(
+                      key: Key('attach-staged-${stage.id}'),
+                      onPressed: controller.busy
+                          ? null
+                          : () => _confirmAttachStaged(context, stage),
+                      child: const Text('Add saved copy to draft'),
+                    ),
+                  TextButton(
+                    key: Key('delete-staged-${stage.id}'),
+                    onPressed: controller.busy
+                        ? null
+                        : () => _confirmDeleteStaged(context, stage),
+                    child: const Text('Delete saved copy'),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmAttachStaged(
+    BuildContext context,
+    StagedAttachment stage,
+  ) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Add the saved receipt?'),
+        content: Text(
+          'The package may already have resolved this image. This adds the '
+          'saved copy to ${stage.draftId} without calling the package again.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm-attach-staged'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Add'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.attachStaged(stage.id);
+    }
+  }
+
+  Future<void> _confirmDeleteStaged(
+    BuildContext context,
+    StagedAttachment stage,
+  ) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Delete the saved copy?'),
+        content: const Text(
+          'This deletes the host copy. If the package copy is already gone, '
+          'the image cannot be recovered afterwards.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm-delete-staged'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.deleteStaged(stage.id);
+    }
+  }
+
+  Future<void> _confirmForgetRetained(
+    BuildContext context,
+    RetainedReference reference,
+  ) async {
+    final bool? confirmed = await showDialog<bool>(
+      context: context,
+      builder: (BuildContext context) => AlertDialog(
+        title: const Text('Remove the kept reference?'),
+        content: const Text(
+          'The reference is removed from the host index. The file itself is '
+          'left in place because the host already owns it.',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            key: const Key('confirm-forget-retained'),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Remove'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await controller.forgetRetained(reference);
+    }
   }
 
   Widget _explanation(BuildContext context) {
@@ -607,12 +812,15 @@ class _ReceiptHomeState extends State<ReceiptHome> {
         childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         children: <Widget>[
           const Text(
-            'Accept attaches the recovered image to one explicitly chosen '
-            'request and deletes the package copy after the decision is '
-            'persisted. Discard rejects it and also deletes the package copy. '
-            'Retain keeps the file and hands ownership to you, but it does not '
-            'close the pending request: accept, discard or abandon that '
-            'request separately.',
+            'Before a destructive decision, the app saves the receipt bytes '
+            'and a record of the image, request and draft in its own storage. '
+            'Accept is only called after both are durable. If the host index '
+            'cannot be updated afterwards, the saved copy stays listed for '
+            'explicit reconciliation; it is not deleted automatically. '
+            'Discard rejects the image and also deletes the package copy. '
+            'Retain transfers responsibility for the existing file to you, '
+            'but it does not close the pending request: accept, discard or '
+            'abandon that request separately.',
           ),
           const SizedBox(height: 8),
           const Text(

@@ -23,14 +23,23 @@ package. All images are synthetic.
   hint, never as proof. The draft is chosen by the host, not by the package.
 - Confirmation rechecks the host installation id, the active draft, the draft
   revision, the field, the request window and the candidate's current
-  eligibility. Then the bytes are saved into host-owned storage **before**
-  `accept` deletes the package copy.
-- A failed host save leaves the candidate unresolved.
-- Repeated confirmation does not duplicate an attachment.
+  eligibility. Then the bytes **and** a record of the image, chosen request and
+  draft are saved into host-owned storage **before** `accept` deletes the
+  package copy.
+- A failed host save leaves the candidate unresolved and never calls `accept`.
+- If the host index fails after `accept`, the saved copy stays listed for
+  reconciliation. It is not deleted, and the app does not claim the candidate
+  is still outstanding.
+- `alreadyResolved` does not prove that the selected request was accepted. The
+  saved copy is kept and must be reviewed before it is attached.
+- Repeated confirmation reuses the saved copy and does not duplicate an
+  attachment.
 - **Discard** is a confirmed destructive decision. **Keep a copy** is
-  `retain`: it transfers the file to the host and persists the full reference,
-  including `ownerId`. Retain does not close the pending request, so the app
-  can abandon that request explicitly.
+  `retain`: it transfers responsibility for the existing file to the host. The
+  full reference, including `ownerId`, is saved before the call, so a later
+  host save failure still leaves a usable unconfirmed reference. Retain does
+  not close the pending request, so the app can abandon that request
+  explicitly.
 - The saved attachments survive an app restart.
 
 ## Run it
@@ -89,3 +98,9 @@ consumed and the host died before the durable copy. It cannot retry a copy
 after restart because the persisted schema has no source locator. The
 readability probe is not a lock, and `ownerId` is identity, not
 authentication.
+
+Host storage is durable but not transactional with the package. A crash
+between the host byte write and the metadata write can leave an unreferenced
+file. After `accept`, a failed host index write leaves a saved copy that needs
+an explicit decision; the app does not retry it silently. There is no
+exactly-once promise across the two stores.

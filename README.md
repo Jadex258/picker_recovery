@@ -202,7 +202,16 @@ hint, not a match.
 [`example/`](example) is a runnable Android app that attaches a receipt to one
 of two expense drafts. It shows normal ephemeral picks, explicit lost-data
 recovery, candidate review, host checks at confirmation, durable host storage,
-discard, retain and abandonment:
+discard, retain and abandonment.
+
+Before a destructive decision the example writes the receipt bytes and a small
+record of the image, chosen request and target draft to host storage. `accept`
+runs only after both writes succeed. If the host index cannot be updated after
+`accept`, the saved copy stays listed for an explicit retry, attach or delete;
+it is never removed automatically. A crash between the host byte write and the
+metadata write can leave an unreferenced file, and a package decision followed
+by a failed host write needs one deliberate reconciliation. The example does
+not claim exactly-once delivery or a transaction across the two stores.
 
 ```sh
 cd example

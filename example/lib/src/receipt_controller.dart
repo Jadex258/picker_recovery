@@ -109,6 +109,10 @@ final class ReceiptController extends ChangeNotifier {
   List<RetainedReference> get retained =>
       _host?.retained ?? const <RetainedReference>[];
 
+  /// Saved recovered copies that are not attached yet.
+  List<StagedAttachment> get staged =>
+      _host?.staged ?? const <StagedAttachment>[];
+
   /// Opens durable state and inspects it. Never reads lost data.
   Future<void> start() async {
     if (!_starting && _host != null) {
@@ -137,16 +141,33 @@ final class ReceiptController extends ChangeNotifier {
   }
 
   Future<void> selectDraft(String draftId) async {
-    if (_busy || _host == null || draftId == _host!.activeDraftId) {
+    if (_busy) {
+      _status = 'Another action is still running. Wait for it to finish.';
+      notifyListeners();
       return;
     }
-    if (ExpenseDraft.byId(draftId) == null) {
+    if (_host == null || draftId == _host!.activeDraftId) {
       return;
     }
-    _host = _host!.copyWith(activeDraftId: draftId);
-    await _hostStore.save(_host!);
-    _status = 'Active draft is now ${activeDraft.title}.';
-    notifyListeners();
+    final ExpenseDraft? draft = ExpenseDraft.byId(draftId);
+    if (draft == null) {
+      return;
+    }
+    if (!_begin('Switching draft')) {
+      return;
+    }
+    try {
+      final HostState next = _host!.copyWith(activeDraftId: draftId);
+      await _hostStore.save(next);
+      _host = next;
+      _status = 'Active draft is now ${draft.title}.';
+    } catch (error) {
+      _error =
+          'The active draft could not be changed: ${error.runtimeType}. '
+          'The last saved draft is still active.';
+    } finally {
+      _end();
+    }
   }
 
   Future<void> pick(PickSource source) async {
@@ -212,10 +233,25 @@ final class ReceiptController extends ChangeNotifier {
         bytes: bytes,
         source: 'ephemeral',
       );
-      _host = _host!.copyWith(
+      final HostState next = _host!.copyWith(
         attachments: <AttachmentRecord>[..._host!.attachments, record],
       );
-      await _hostStore.save(_host!);
+      try {
+        await _hostStore.save(next);
+        _host = next;
+      } catch (_) {
+        // The write may have committed. Reload before deleting anything.
+        final HostState? durable = await _reloadHost();
+        final bool committed =
+            durable?.attachments.any(
+              (AttachmentRecord entry) => entry.id == record.id,
+            ) ??
+            false;
+        if (!committed) {
+          await _hostStore.deleteAttachment(record);
+          rethrow;
+        }
+      }
       _ephemeralPath = null;
       _ephemeralPreview = null;
       _pickOutcome = null;
@@ -223,7 +259,7 @@ final class ReceiptController extends ChangeNotifier {
     } catch (error) {
       _error =
           'The receipt could not be saved: ${error.runtimeType}. '
-          'The picker copy is still shown.';
+          'The picker copy is still shown and can be saved again.';
     } finally {
       _end();
     }
@@ -296,6 +332,10 @@ final class ReceiptController extends ChangeNotifier {
   }
 
   /// The only path that may call `accept`.
+  ///
+  /// The receipt bytes and a durable host record are saved first. `accept` is
+  /// only called after both writes succeeded. Once it may have committed, the
+  /// saved copy is never removed automatically.
   Future<void> confirmAttach(String candidateId) async {
     final CandidateView? view = _viewFor(candidateId);
     final String? requestId = view?.selectedRequestId;
@@ -307,7 +347,7 @@ final class ReceiptController extends ChangeNotifier {
     if (!_begin('Attaching receipt')) {
       return;
     }
-    AttachmentRecord? saved;
+    bool acceptAttempted = false;
     try {
       // Recheck everything at confirmation time.
       final RecoveryReport fresh = await _gateway.inspectOutstanding();
@@ -316,7 +356,8 @@ final class ReceiptController extends ChangeNotifier {
         _applyReport(fresh);
         _error =
             'That recovered image is no longer outstanding. '
-            'Nothing was attached.';
+            'Nothing was attached.'
+            '${_stagedFor(candidateId) == null ? '' : ' A saved copy is still listed below for reconciliation.'}';
         return;
       }
       final CandidateContext? context = _contextFor(candidate, requestId);
@@ -371,48 +412,102 @@ final class ReceiptController extends ChangeNotifier {
         return;
       }
 
-      final Uint8List bytes = await _gateway.readMedia(candidate.media!);
-      saved = await _hostStore.saveAttachment(
-        draftId: draft.id,
-        bytes: bytes,
-        source: 'recovered',
-        candidateId: candidateId,
-        requestId: requestId,
-      );
-      final ResolutionResult resolution = await _gateway.accept(
-        candidateId,
-        requestId: requestId,
-      );
+      StagedAttachment? staged = _stagedFor(candidateId);
+      if (staged != null) {
+        if (staged.requestId != requestId ||
+            staged.draftId != draft.id ||
+            staged.installId != host.installId) {
+          _error =
+              'A saved copy from an earlier attempt belongs to a different '
+              'request or draft. Review the saved copy below before retrying.';
+          return;
+        }
+        final Uint8List? savedBytes = await _hostStore.readAttachment(
+          staged.toAttachment(),
+        );
+        if (savedBytes == null || savedBytes.length != staged.length) {
+          _error =
+              'The saved copy is missing or incomplete. '
+              'Delete it below and try again.';
+          return;
+        }
+      } else {
+        final Uint8List bytes = await _gateway.readMedia(candidate.media!);
+        final AttachmentRecord record = await _hostStore.saveAttachment(
+          draftId: draft.id,
+          bytes: bytes,
+          source: 'recovered',
+          candidateId: candidateId,
+          requestId: requestId,
+        );
+        final StagedAttachment recordToStage = StagedAttachment.fromRecord(
+          record,
+          candidateId: candidateId,
+          requestId: requestId,
+          draftRevision: draft.revision,
+          installId: host.installId,
+          stagedAt: _clock().toUtc(),
+        );
+        final HostState next = host.copyWith(
+          staged: <StagedAttachment>[...host.staged, recordToStage],
+        );
+        try {
+          await _hostStore.save(next);
+          _host = next;
+          staged = recordToStage;
+        } catch (_) {
+          // The host write may have committed. Reload before deleting.
+          final HostState? durable = await _reloadHost();
+          final bool committed =
+              durable?.staged.any(
+                (StagedAttachment entry) => entry.id == recordToStage.id,
+              ) ??
+              false;
+          if (!committed) {
+            await _hostStore.deleteAttachment(record);
+            rethrow;
+          }
+          staged = recordToStage;
+        }
+      }
+
+      // Both the bytes and their metadata are durable now. From here the
+      // package copy may be destroyed, so the host copy is never deleted
+      // automatically.
+      final StagedAttachment durableStage = staged;
+      acceptAttempted = true;
+      final ResolutionResult resolution;
+      try {
+        resolution = await _gateway.accept(candidateId, requestId: requestId);
+      } catch (error) {
+        _error =
+            'The package call failed after the receipt was saved. '
+            'It may or may not have accepted the image. The saved copy was '
+            'kept. Recheck and reconcile it below (${error.runtimeType}).';
+        await _refreshReportQuietly();
+        return;
+      }
       switch (resolution.status) {
         case ResolutionStatus.resolved:
+        case ResolutionStatus.mediaCleanupFailed:
+          await _finalizeStage(durableStage, resolution.status, draft);
         case ResolutionStatus.alreadyResolved:
-          _host = _host!.copyWith(
-            attachments: <AttachmentRecord>[..._host!.attachments, saved],
-          );
-          await _hostStore.save(_host!);
-          _status = resolution.status == ResolutionStatus.resolved
-              ? 'Receipt attached to ${draft.title}.'
-              : 'This image was already acknowledged. '
-                    'The saved copy is attached to ${draft.title}.';
-          saved = null;
+          _error =
+              'The package reports this image as already resolved. '
+              'That does not prove it was accepted for ${draft.title} or the '
+              'chosen request. The saved copy is kept below; review it before '
+              'attaching.';
         case ResolutionStatus.mediaUnavailable:
           _error =
-              'The package could not confirm a readable copy. '
-              'Nothing was attached.';
-        case ResolutionStatus.mediaCleanupFailed:
-          _host = _host!.copyWith(
-            attachments: <AttachmentRecord>[..._host!.attachments, saved],
-          );
-          await _hostStore.save(_host!);
-          _error =
-              'The decision was saved, but package media cleanup failed. '
-              'Run cleanup later.';
-          saved = null;
+              'The package could not confirm a readable copy, so nothing was '
+              'accepted. The saved copy is kept below for a deliberate retry '
+              'or deletion.';
         case ResolutionStatus.notFound:
-          _error = 'The recovered image disappeared. Nothing was attached.';
+          _error =
+              'The package no longer knows this image, so nothing was '
+              'accepted. The saved copy is kept below for reconciliation.';
       }
-      final RecoveryReport after = await _gateway.inspectOutstanding();
-      _applyReport(after);
+      await _refreshReportQuietly();
     } on MediaAccessException {
       _error = 'The recovered file is not readable. Nothing was attached.';
     } on RecoveryStorageException catch (error) {
@@ -420,13 +515,50 @@ final class ReceiptController extends ChangeNotifier {
     } catch (error) {
       _error =
           'Attaching failed: ${error.runtimeType}. '
-          'The recovered image is still unresolved.';
+          '${acceptAttempted ? 'The saved copy was kept for reconciliation.' : 'The recovered image is still unresolved.'}';
     } finally {
-      if (saved != null) {
-        // The host copy is not referenced by a committed attachment.
-        await _hostStore.deleteAttachment(saved);
-      }
       _end();
+    }
+  }
+
+  /// Completes a staged copy after the package already accepted the image.
+  Future<void> _finalizeStage(
+    StagedAttachment stage,
+    ResolutionStatus status,
+    ExpenseDraft draft,
+  ) async {
+    final HostState host = _host!;
+    final HostState next = host.copyWith(
+      attachments: <AttachmentRecord>[
+        ...host.attachments,
+        stage.toAttachment(),
+      ],
+      staged: host.staged
+          .where((StagedAttachment entry) => entry.id != stage.id)
+          .toList(),
+    );
+    try {
+      await _hostStore.save(next);
+      _host = next;
+      _status = status == ResolutionStatus.mediaCleanupFailed
+          ? 'Receipt attached to ${draft.title}. The decision was saved, but '
+                'package media cleanup failed. Run cleanup later.'
+          : 'Receipt attached to ${draft.title}.';
+    } catch (_) {
+      final HostState? durable = await _reloadHost();
+      final bool committed =
+          durable?.attachments.any(
+            (AttachmentRecord record) => record.id == stage.id,
+          ) ??
+          false;
+      if (committed) {
+        _status = 'Receipt attached to ${draft.title}.';
+        return;
+      }
+      _error =
+          'The image was accepted, but the receipt could not be added to the '
+          'host index. The saved copy is still at ${stage.relativePath}. '
+          'Add or delete it in the saved copies section.';
     }
   }
 
@@ -437,10 +569,8 @@ final class ReceiptController extends ChangeNotifier {
     try {
       final ResolutionResult result = await _gateway.discard(candidateId);
       _status = 'Discarded (${result.status.name}).';
-      _applyReport(await _gateway.inspectOutstanding());
-      _candidates.removeWhere(
-        (CandidateView view) => view.candidate.id == candidateId,
-      );
+      // The report is authoritative; an unsuccessful discard stays visible.
+      await _refreshReportQuietly();
     } on RecoveryStorageException catch (error) {
       _storageError = _describeStorage(error);
     } catch (error) {
@@ -455,30 +585,126 @@ final class ReceiptController extends ChangeNotifier {
       return;
     }
     try {
-      final ResolutionResult result = await _gateway.retain(candidateId);
-      final StoredMedia? media = result.media;
-      if (result.status == ResolutionStatus.resolved && media != null) {
-        _host = _host!.copyWith(
-          retained: <RetainedReference>[
-            ..._host!.retained,
-            RetainedReference.fromMedia(candidateId, media),
-          ],
-        );
-        await _hostStore.save(_host!);
-        _status =
-            'Kept a copy outside the package. The full reference '
-            '(including owner id) is saved in host storage.';
-      } else {
-        _error = 'The image could not be kept (${result.status.name}).';
+      final CandidateView? view = _viewFor(candidateId);
+      final RecoveredCandidate? candidate = view?.candidate;
+      final StoredMedia? media = candidate?.media;
+      if (candidate == null ||
+          media == null ||
+          candidate.copyState != CopyState.complete) {
+        _error = 'No complete copy is available to keep.';
+        return;
       }
-      _applyReport(await _gateway.inspectOutstanding());
-      _candidates.removeWhere(
-        (CandidateView view) => view.candidate.id == candidateId,
-      );
+
+      // Save the full reference before retain can resolve the candidate. If
+      // the confirmation write fails, this unconfirmed record still holds the
+      // path, length and owner id needed to read the file after a restart.
+      RetainedReference? pending;
+      for (final RetainedReference entry in _host!.retained) {
+        if (entry.candidateId == candidateId && !entry.confirmed) {
+          pending = entry;
+        }
+      }
+      if (pending == null) {
+        final RetainedReference created = RetainedReference.fromMedia(
+          candidateId,
+          media,
+          confirmed: false,
+          retainedAt: _clock().toUtc(),
+        );
+        final HostState next = _host!.copyWith(
+          retained: <RetainedReference>[..._host!.retained, created],
+        );
+        try {
+          await _hostStore.save(next);
+          _host = next;
+        } catch (_) {
+          final HostState? durable = await _reloadHost();
+          final bool committed =
+              durable?.retained.any(
+                (RetainedReference entry) =>
+                    entry.candidateId == candidateId && !entry.confirmed,
+              ) ??
+              false;
+          if (!committed) {
+            rethrow;
+          }
+        }
+        pending = created;
+      }
+
+      final ResolutionResult result = await _gateway.retain(candidateId);
+      final StoredMedia? kept = result.media;
+      if (result.status == ResolutionStatus.resolved && kept != null) {
+        final bool matches =
+            kept.relativePath == pending.relativePath &&
+            kept.length == pending.length &&
+            kept.ownerId == pending.ownerId;
+        if (!matches) {
+          _error =
+              'The package returned a different reference than the one '
+              'saved. The saved reference is kept as unconfirmed.';
+        } else {
+          final HostState current = _host!;
+          final HostState next = current.copyWith(
+            retained: <RetainedReference>[
+              for (final RetainedReference entry in current.retained)
+                entry.sameAs(pending) ? entry.copyWith(confirmed: true) : entry,
+            ],
+          );
+          try {
+            await _hostStore.save(next);
+            _host = next;
+            _status =
+                'The package transferred ownership of the existing file. '
+                'It stays where it is and the package will not delete it. '
+                'The full reference is saved in host storage.';
+          } catch (_) {
+            await _reloadHost();
+            _error =
+                'The package transferred the file, but the host could not '
+                'confirm the reference. It is saved as unconfirmed with path '
+                '${pending.relativePath} and owner ${pending.ownerId}. '
+                'Verify it below before treating the keep as confirmed.';
+          }
+        }
+      } else if (result.status == ResolutionStatus.mediaUnavailable) {
+        // The package still owns the file, so withdraw the unconfirmed
+        // reference and leave the candidate visible.
+        final HostState current = _host!;
+        final HostState next = current.copyWith(
+          retained: current.retained
+              .where(
+                (RetainedReference entry) =>
+                    !(entry.sameAs(pending!) && !entry.confirmed),
+              )
+              .toList(),
+        );
+        try {
+          await _hostStore.save(next);
+          _host = next;
+        } catch (_) {
+          await _reloadHost();
+        }
+        _error =
+            'No complete readable copy was available; nothing was kept. '
+            'The image is still outstanding and can be discarded.';
+      } else if (result.status == ResolutionStatus.alreadyResolved) {
+        _error =
+            'The package reports this image as already resolved. '
+            'The saved reference is kept as unconfirmed; verify it below '
+            'before relying on it.';
+      } else {
+        _error =
+            'The package no longer knows this image. '
+            'The saved reference is kept as unconfirmed; verify it below.';
+      }
+      await _refreshReportQuietly();
     } on RecoveryStorageException catch (error) {
       _storageError = _describeStorage(error);
     } catch (error) {
-      _error = 'Keeping a copy failed: ${error.runtimeType}.';
+      _error =
+          'Keeping a copy failed: ${error.runtimeType}. '
+          'No keep is treated as confirmed.';
     } finally {
       _end();
     }
@@ -519,6 +745,197 @@ final class ReceiptController extends ChangeNotifier {
     }
   }
 
+  /// Retries the attach for a saved copy whose candidate is still outstanding.
+  Future<void> retryStaged(String stageId) async {
+    if (_busy) {
+      _status = 'Another action is still running. Wait for it to finish.';
+      notifyListeners();
+      return;
+    }
+    final StagedAttachment? stage = _stageById(stageId);
+    if (stage == null) {
+      _error = 'That saved copy no longer exists.';
+      notifyListeners();
+      return;
+    }
+    final CandidateView? view = _viewFor(stage.candidateId);
+    if (view == null) {
+      _error =
+          'That recovered image is no longer outstanding. '
+          'Add the saved copy to a draft or delete it.';
+      notifyListeners();
+      return;
+    }
+    final bool hasContext = view.candidate.candidateContexts.any(
+      (CandidateContext context) => context.requestId == stage.requestId,
+    );
+    if (!hasContext) {
+      _error =
+          'The request chosen earlier no longer belongs to this image. '
+          'Review the contexts and choose again, or delete the saved copy.';
+      notifyListeners();
+      return;
+    }
+    view.selectedRequestId = stage.requestId;
+    await confirmAttach(stage.candidateId);
+  }
+
+  /// Adds a saved copy to its draft after the package already resolved it.
+  Future<void> attachStaged(String stageId) async {
+    if (!_begin('Adding saved receipt')) {
+      return;
+    }
+    try {
+      final StagedAttachment? stage = _stageById(stageId);
+      if (stage == null) {
+        _error = 'That saved copy no longer exists.';
+        return;
+      }
+      final HostState host = _host!;
+      if (stage.installId != host.installId) {
+        _error = 'The saved copy belongs to a different app installation.';
+        return;
+      }
+      final ExpenseDraft? draft = ExpenseDraft.byId(stage.draftId);
+      if (draft == null) {
+        _error = 'The saved copy belongs to an unknown draft.';
+        return;
+      }
+      if (host.attachments.any(
+        (AttachmentRecord record) => record.candidateId == stage.candidateId,
+      )) {
+        _error =
+            'A receipt for this image is already attached. '
+            'Delete the duplicate saved copy instead.';
+        return;
+      }
+      final Uint8List? bytes = await _hostStore.readAttachment(
+        stage.toAttachment(),
+      );
+      if (bytes == null || bytes.length != stage.length) {
+        _error = 'The saved copy is missing or incomplete. Delete it instead.';
+        return;
+      }
+      final HostState next = host.copyWith(
+        attachments: <AttachmentRecord>[
+          ...host.attachments,
+          stage.toAttachment(),
+        ],
+        staged: host.staged
+            .where((StagedAttachment entry) => entry.id != stageId)
+            .toList(),
+      );
+      try {
+        await _hostStore.save(next);
+        _host = next;
+        _status = 'Saved receipt attached to ${draft.title}.';
+      } catch (_) {
+        final HostState? durable = await _reloadHost();
+        final bool committed =
+            durable?.attachments.any(
+              (AttachmentRecord record) => record.id == stageId,
+            ) ??
+            false;
+        if (committed) {
+          _status = 'Saved receipt attached to ${draft.title}.';
+        } else {
+          _error =
+              'The saved receipt could not be added to the host index. '
+              'It remains listed below.';
+        }
+      }
+    } catch (error) {
+      _error = 'Adding the saved receipt failed: ${error.runtimeType}.';
+    } finally {
+      _end();
+    }
+  }
+
+  /// Deletes a saved copy explicitly. This is the only path that removes it.
+  Future<void> deleteStaged(String stageId) async {
+    if (!_begin('Deleting saved copy')) {
+      return;
+    }
+    try {
+      final StagedAttachment? stage = _stageById(stageId);
+      if (stage == null) {
+        _error = 'That saved copy no longer exists.';
+        return;
+      }
+      await _hostStore.deleteAttachment(stage.toAttachment());
+      final HostState next = _host!.copyWith(
+        staged: _host!.staged
+            .where((StagedAttachment entry) => entry.id != stageId)
+            .toList(),
+      );
+      try {
+        await _hostStore.save(next);
+        _host = next;
+        _status = 'Saved copy deleted.';
+      } catch (_) {
+        await _reloadHost();
+        _error =
+            'The file was deleted, but the host index could not be updated. '
+            'The saved copy may still be listed until you delete it again.';
+      }
+    } catch (error) {
+      _error = 'Deleting the saved copy failed: ${error.runtimeType}.';
+    } finally {
+      _end();
+    }
+  }
+
+  /// Confirms an unconfirmed retained reference by reading it once.
+  Future<void> confirmRetained(RetainedReference reference) async {
+    if (!_begin('Confirming kept copy')) {
+      return;
+    }
+    try {
+      final Uint8List bytes = await _gateway.readMedia(reference.toMedia());
+      final HostState current = _host!;
+      final HostState next = current.copyWith(
+        retained: <RetainedReference>[
+          for (final RetainedReference entry in current.retained)
+            entry.sameAs(reference) ? entry.copyWith(confirmed: true) : entry,
+        ],
+      );
+      await _hostStore.save(next);
+      _host = next;
+      _status = 'Kept copy confirmed: ${bytes.length} bytes.';
+    } on MediaAccessException {
+      _error =
+          'The saved reference cannot read the file. '
+          'Keep it as evidence or remove the reference.';
+    } catch (error) {
+      _error = 'Confirming the kept copy failed: ${error.runtimeType}.';
+    } finally {
+      _end();
+    }
+  }
+
+  /// Removes a retained reference from the host index. The file is not
+  /// deleted because ownership already moved to the caller.
+  Future<void> forgetRetained(RetainedReference reference) async {
+    if (!_begin('Removing kept reference')) {
+      return;
+    }
+    try {
+      final HostState current = _host!;
+      final HostState next = current.copyWith(
+        retained: current.retained
+            .where((RetainedReference entry) => !entry.sameAs(reference))
+            .toList(),
+      );
+      await _hostStore.save(next);
+      _host = next;
+      _status = 'Reference removed. The file was left in place.';
+    } catch (error) {
+      _error = 'Removing the reference failed: ${error.runtimeType}.';
+    } finally {
+      _end();
+    }
+  }
+
   Future<void> repairFromBackup() async {
     if (!_begin('Repairing from backup')) {
       return;
@@ -552,6 +969,47 @@ final class ReceiptController extends ChangeNotifier {
         previewError: previous?.previewError,
       );
     }).toList();
+  }
+
+  StagedAttachment? _stagedFor(String candidateId) {
+    for (final StagedAttachment staged
+        in _host?.staged ?? const <StagedAttachment>[]) {
+      if (staged.candidateId == candidateId) {
+        return staged;
+      }
+    }
+    return null;
+  }
+
+  StagedAttachment? _stageById(String stageId) {
+    for (final StagedAttachment staged
+        in _host?.staged ?? const <StagedAttachment>[]) {
+      if (staged.id == stageId) {
+        return staged;
+      }
+    }
+    return null;
+  }
+
+  /// Reloads the durable host state after an uncertain write.
+  Future<HostState?> _reloadHost() async {
+    try {
+      final HostState loaded = await _hostStore.load();
+      _host = loaded;
+      return loaded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<RecoveryReport?> _refreshReportQuietly() async {
+    try {
+      final RecoveryReport report = await _gateway.inspectOutstanding();
+      _applyReport(report);
+      return report;
+    } catch (_) {
+      return null;
+    }
   }
 
   CandidateView? _viewFor(String candidateId) {

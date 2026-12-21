@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:picker_recovery/picker_recovery.dart';
 import 'package:receipt_example/src/app.dart';
+import 'package:receipt_example/src/models.dart';
 import 'package:receipt_example/src/receipt_controller.dart';
 
 import 'support/fakes.dart';
@@ -87,6 +90,88 @@ void main() {
     await tapKey(tester, const Key('confirm-attach'));
     expect(gateway.acceptCalls, 1);
     expect(controller.host!.attachments, hasLength(1));
+  });
+
+  testWidgets('a saved copy from a previous run is reconciled explicitly', (
+    WidgetTester tester,
+  ) async {
+    hostStorage.state = HostState(
+      installId: 'host-1',
+      activeDraftId: 'draft-lunch',
+      attachments: const <AttachmentRecord>[],
+      retained: const <RetainedReference>[],
+      staged: <StagedAttachment>[
+        StagedAttachment(
+          id: 'stage-1',
+          candidateId: 'candidate-1',
+          requestId: 'request-1',
+          draftId: 'draft-lunch',
+          draftRevision: 3,
+          installId: 'host-1',
+          relativePath: 'attachments/draft-lunch/stage-1.img',
+          length: 4,
+          stagedAt: DateTime.now().toUtc(),
+        ),
+      ],
+    );
+    hostStorage.files['attachments/draft-lunch/stage-1.img'] =
+        Uint8List.fromList(<int>[1, 2, 3, 4]);
+    await tester.pumpWidget(ReceiptApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved copies awaiting reconciliation'), findsOneWidget);
+    await tapKey(tester, const Key('attach-staged-stage-1'));
+    await tapKey(tester, const Key('confirm-attach-staged'));
+
+    expect(hostStorage.state.attachments, hasLength(1));
+    expect(hostStorage.state.staged, isEmpty);
+  });
+
+  testWidgets('an unconfirmed kept reference is labelled and confirmable', (
+    WidgetTester tester,
+  ) async {
+    hostStorage.state = HostState(
+      installId: 'host-1',
+      activeDraftId: 'draft-lunch',
+      attachments: const <AttachmentRecord>[],
+      retained: <RetainedReference>[
+        RetainedReference(
+          candidateId: 'candidate-1',
+          relativePath: 'objects/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.media',
+          length: 4,
+          ownerId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+          retainedAt: DateTime.now().toUtc(),
+          confirmed: false,
+        ),
+      ],
+    );
+    await tester.pumpWidget(ReceiptApp(controller: controller));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Unconfirmed'), findsOneWidget);
+    await tapKey(tester, const Key('confirm-retained-candidate-1'));
+
+    expect(hostStorage.state.retained.single.confirmed, isTrue);
+  });
+
+  testWidgets('a mediaUnavailable retain keeps the candidate and discard', (
+    WidgetTester tester,
+  ) async {
+    gateway.inspectReport = emptyReport(
+      outstanding: <RecoveredCandidate>[recoveredCandidate()],
+      upstreamEmpty: false,
+    );
+    gateway.retainResult = const ResolutionResult(
+      ResolutionStatus.mediaUnavailable,
+    );
+    await tester.pumpWidget(ReceiptApp(controller: controller));
+    await tester.pumpAndSettle();
+    await tapKey(tester, const Key('check-lost'));
+
+    await tapKey(tester, const Key('retain-candidate-1'));
+
+    expect(find.byKey(const Key('candidate-candidate-1')), findsOneWidget);
+    expect(find.byKey(const Key('discard-candidate-1')), findsOneWidget);
   });
 
   testWidgets('narrow screen with large text does not overflow', (

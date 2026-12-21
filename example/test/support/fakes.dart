@@ -157,6 +157,60 @@ final class MemoryHostStorage implements HostStorage {
   }
 }
 
+/// Host storage that can fail or pause writes on purpose.
+///
+/// Every other call is delegated to the real store, so the controller is
+/// still exercised against durable files.
+final class FaultyHostStorage implements HostStorage {
+  FaultyHostStorage(this.inner);
+
+  final HostStorage inner;
+  int saveCalls = 0;
+
+  /// Throws on exactly this save call number (1-based).
+  int? failOnSaveCall;
+  bool failAllSaves = false;
+  Completer<void>? saveGate;
+
+  @override
+  Future<HostState> load() => inner.load();
+
+  @override
+  Future<void> save(HostState state) async {
+    saveCalls++;
+    if (saveGate != null) {
+      await saveGate!.future;
+    }
+    if (failAllSaves || failOnSaveCall == saveCalls) {
+      throw StateError('injected host save failure');
+    }
+    await inner.save(state);
+  }
+
+  @override
+  Future<AttachmentRecord> saveAttachment({
+    required String draftId,
+    required Uint8List bytes,
+    required String source,
+    String? candidateId,
+    String? requestId,
+  }) => inner.saveAttachment(
+    draftId: draftId,
+    bytes: bytes,
+    source: source,
+    candidateId: candidateId,
+    requestId: requestId,
+  );
+
+  @override
+  Future<Uint8List?> readAttachment(AttachmentRecord record) =>
+      inner.readAttachment(record);
+
+  @override
+  Future<void> deleteAttachment(AttachmentRecord record) =>
+      inner.deleteAttachment(record);
+}
+
 /// Controlled gateway. No plugin internals are mocked.
 final class FakeGateway implements PickerRecoveryGateway {
   int initializeCalls = 0;
@@ -192,6 +246,14 @@ final class FakeGateway implements PickerRecoveryGateway {
   );
   Object? initializeError;
   Object? recoverError;
+  Object? acceptError;
+
+  /// When true, [acceptError] is thrown after the candidate is resolved and
+  /// its media is consumed, modelling an uncertain commit.
+  bool acceptCommitsBeforeError = false;
+
+  /// True once a destructive accept consumed the package media copy.
+  bool mediaConsumed = false;
   StoredMedia? retainMedia;
 
   @override
@@ -234,10 +296,23 @@ final class FakeGateway implements PickerRecoveryGateway {
 
   @override
   Future<Uint8List> readMedia(StoredMedia media) async {
-    if (failReadMedia) {
+    if (failReadMedia || mediaConsumed) {
       throw const MediaAccessException();
     }
     return mediaBytes;
+  }
+
+  void _markResolved(String candidateId) {
+    inspectReport = RecoveryReport(
+      upstreamAvailable: inspectReport.upstreamAvailable,
+      upstreamEmpty: inspectReport.upstreamEmpty,
+      upstreamError: inspectReport.upstreamError,
+      outstanding: inspectReport.outstanding
+          .where((RecoveredCandidate candidate) => candidate.id != candidateId)
+          .toList(),
+      pendingPicks: inspectReport.pendingPicks,
+      blocked: inspectReport.blocked,
+    );
   }
 
   @override
@@ -246,22 +321,49 @@ final class FakeGateway implements PickerRecoveryGateway {
     required String requestId,
   }) async {
     acceptCalls++;
-    return acceptResult;
+    if (acceptError != null) {
+      if (acceptCommitsBeforeError) {
+        _markResolved(candidateId);
+        mediaConsumed = true;
+      }
+      throw acceptError!;
+    }
+    final ResolutionResult result = acceptResult;
+    switch (result.status) {
+      case ResolutionStatus.resolved:
+        _markResolved(candidateId);
+        mediaConsumed = true;
+      case ResolutionStatus.mediaCleanupFailed:
+        _markResolved(candidateId);
+      case ResolutionStatus.alreadyResolved:
+        _markResolved(candidateId);
+      case ResolutionStatus.mediaUnavailable:
+      case ResolutionStatus.notFound:
+        break;
+    }
+    return result;
   }
 
   @override
   Future<ResolutionResult> discard(String candidateId) async {
     discardCalls++;
+    if (discardResult.status == ResolutionStatus.resolved) {
+      _markResolved(candidateId);
+    }
     return discardResult;
   }
 
   @override
   Future<ResolutionResult> retain(String candidateId) async {
     retainCalls++;
-    return ResolutionResult(
+    final ResolutionResult result = ResolutionResult(
       retainResult.status,
       media: retainMedia ?? retainResult.media,
     );
+    if (result.status == ResolutionStatus.resolved) {
+      _markResolved(candidateId);
+    }
+    return result;
   }
 
   @override
