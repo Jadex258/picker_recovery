@@ -43,8 +43,10 @@
   with the full media reference, and explicit abandonment. A staged host record
   keeps the bytes, chosen request and draft identity across a failed accept or
   host index write, and an explicit reconciliation path replaces automatic
-  deletion. Kept references stay marked unconfirmed until verified. The example
-  has its own widget and controller tests, and CI runs them from `example/`.
+  deletion. Retained references stay marked unconfirmed until a successful
+  retain is witnessed for the same image and matching reference; readable
+  bytes never confirm ownership. The example has its own widget and controller
+  tests, and CI runs them from `example/`.
 - Documentation now leads with the failure the package solves, gives a minimal
   runnable flow and exact unpublished-checkout installation commands, and
   explains recovery timing, candidate checks, mutually exclusive decisions,

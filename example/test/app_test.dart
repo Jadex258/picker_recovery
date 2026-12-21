@@ -127,7 +127,7 @@ void main() {
     expect(hostStorage.state.staged, isEmpty);
   });
 
-  testWidgets('an unconfirmed kept reference is labelled and confirmable', (
+  testWidgets('an unconfirmed reference stays unconfirmed after Verify', (
     WidgetTester tester,
   ) async {
     hostStorage.state = HostState(
@@ -149,9 +149,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Unconfirmed'), findsOneWidget);
-    await tapKey(tester, const Key('confirm-retained-candidate-1'));
+    await tapKey(tester, const Key('verify-retained-candidate-1'));
 
-    expect(hostStorage.state.retained.single.confirmed, isTrue);
+    expect(hostStorage.state.retained.single.confirmed, isFalse);
+    expect(find.text('Unconfirmed'), findsOneWidget);
   });
 
   testWidgets('a mediaUnavailable retain keeps the candidate and discard', (

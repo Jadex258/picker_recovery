@@ -247,6 +247,10 @@ final class FakeGateway implements PickerRecoveryGateway {
   Object? initializeError;
   Object? recoverError;
   Object? acceptError;
+  Object? retainError;
+
+  /// When true, [retainError] is thrown after the package committed retention.
+  bool retainCommitsBeforeError = false;
 
   /// When true, [acceptError] is thrown after the candidate is resolved and
   /// its media is consumed, modelling an uncertain commit.
@@ -349,6 +353,8 @@ final class FakeGateway implements PickerRecoveryGateway {
     discardCalls++;
     if (discardResult.status == ResolutionStatus.resolved) {
       _markResolved(candidateId);
+      // Discard deletes the package media copy.
+      mediaConsumed = true;
     }
     return discardResult;
   }
@@ -356,11 +362,18 @@ final class FakeGateway implements PickerRecoveryGateway {
   @override
   Future<ResolutionResult> retain(String candidateId) async {
     retainCalls++;
+    if (retainError != null) {
+      if (retainCommitsBeforeError) {
+        _markResolved(candidateId);
+      }
+      throw retainError!;
+    }
     final ResolutionResult result = ResolutionResult(
       retainResult.status,
       media: retainMedia ?? retainResult.media,
     );
-    if (result.status == ResolutionStatus.resolved) {
+    if (result.status == ResolutionStatus.resolved ||
+        result.status == ResolutionStatus.alreadyResolved) {
       _markResolved(candidateId);
     }
     return result;

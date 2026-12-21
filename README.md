@@ -175,6 +175,25 @@ pending request without resolving an outstanding candidate.
 `cleanup()` removes expired tombstones, reports unreferenced media and never
 deletes it.
 
+A retained reference is caller data. Keep it unconfirmed until a retain call
+you witnessed succeeds for the same candidate and returns the same
+`relativePath`, `length` and `ownerId`. Reading the bytes does not prove that
+ownership moved: an outstanding candidate is still package-owned.
+
+```dart
+Future<void> retainSafely(PickerRecovery recovery, String candidateId) async {
+  final ResolutionResult result = await recovery.retain(candidateId);
+  if (result.status == ResolutionStatus.resolved) {
+    final StoredMedia media = result.media!;
+    // Save relativePath, length and ownerId together, then mark it confirmed.
+    print('${media.relativePath} ${media.length} ${media.ownerId}');
+  } else if (result.status == ResolutionStatus.alreadyResolved) {
+    // This does not prove that retain transferred the file.
+    print('Retention is unconfirmed');
+  }
+}
+```
+
 ### Accept, discard or retain
 
 The three decisions are deliberate and terminal for the candidate:

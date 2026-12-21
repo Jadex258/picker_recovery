@@ -591,7 +591,7 @@ final class ReceiptController extends ChangeNotifier {
       if (candidate == null ||
           media == null ||
           candidate.copyState != CopyState.complete) {
-        _error = 'No complete copy is available to keep.';
+        _error = 'No complete copy is available to retain.';
         return;
       }
 
@@ -603,6 +603,12 @@ final class ReceiptController extends ChangeNotifier {
         if (entry.candidateId == candidateId && !entry.confirmed) {
           pending = entry;
         }
+      }
+      if (pending != null && !_matchesReference(media, pending)) {
+        _error =
+            'A saved unconfirmed reference does not match the current image. '
+            'Verify or remove it before retaining again.';
+        return;
       }
       if (pending == null) {
         final RetainedReference created = RetainedReference.fromMedia(
@@ -635,14 +641,12 @@ final class ReceiptController extends ChangeNotifier {
       final ResolutionResult result = await _gateway.retain(candidateId);
       final StoredMedia? kept = result.media;
       if (result.status == ResolutionStatus.resolved && kept != null) {
-        final bool matches =
-            kept.relativePath == pending.relativePath &&
-            kept.length == pending.length &&
-            kept.ownerId == pending.ownerId;
+        final bool matches = _matchesReference(kept, pending);
         if (!matches) {
           _error =
               'The package returned a different reference than the one '
-              'saved. The saved reference is kept as unconfirmed.';
+              'saved. The saved reference stays unconfirmed; verify or '
+              'remove it.';
         } else {
           final HostState current = _host!;
           final HostState next = current.copyWith(
@@ -657,14 +661,14 @@ final class ReceiptController extends ChangeNotifier {
             _status =
                 'The package transferred ownership of the existing file. '
                 'It stays where it is and the package will not delete it. '
-                'The full reference is saved in host storage.';
+                'The reference is confirmed in host storage.';
           } catch (_) {
             await _reloadHost();
             _error =
                 'The package transferred the file, but the host could not '
-                'confirm the reference. It is saved as unconfirmed with path '
-                '${pending.relativePath} and owner ${pending.ownerId}. '
-                'Verify it below before treating the keep as confirmed.';
+                'store the confirmation. The reference remains unconfirmed '
+                'with path ${pending.relativePath} and owner ${pending.ownerId}. '
+                'Readable bytes alone will not confirm it.';
           }
         }
       } else if (result.status == ResolutionStatus.mediaUnavailable) {
@@ -686,17 +690,17 @@ final class ReceiptController extends ChangeNotifier {
           await _reloadHost();
         }
         _error =
-            'No complete readable copy was available; nothing was kept. '
-            'The image is still outstanding and can be discarded.';
+            'No complete readable copy was available, so the package made no '
+            'transfer. The image is still outstanding and can be discarded.';
       } else if (result.status == ResolutionStatus.alreadyResolved) {
         _error =
             'The package reports this image as already resolved. '
-            'The saved reference is kept as unconfirmed; verify it below '
-            'before relying on it.';
+            'That does not confirm retention. The saved reference stays '
+            'unconfirmed; verify or remove it.';
       } else {
         _error =
             'The package no longer knows this image. '
-            'The saved reference is kept as unconfirmed; verify it below.';
+            'The saved reference stays unconfirmed; verify or remove it.';
       }
       await _refreshReportQuietly();
     } on RecoveryStorageException catch (error) {
@@ -729,20 +733,57 @@ final class ReceiptController extends ChangeNotifier {
     }
   }
 
+  /// Non-destructive check that the saved reference can read the file.
+  ///
+  /// Readability never confirms ownership: an outstanding candidate's file is
+  /// still package-owned and can be deleted by a later discard.
   Future<void> readRetained(RetainedReference reference) async {
-    if (!_begin('Reading kept copy')) {
+    if (!_begin('Reading saved reference')) {
       return;
     }
     try {
       final Uint8List bytes = await _gateway.readMedia(reference.toMedia());
-      _status = 'Kept copy is readable: ${bytes.length} bytes.';
+      _status =
+          'The saved bytes are readable: ${bytes.length} bytes. '
+          'Readability does not establish ownership; only a witnessed '
+          'successful retain does.';
     } on MediaAccessException {
-      _error = 'The kept copy is not readable with the saved reference.';
+      _error =
+          'The saved reference cannot read the file. '
+          'It is not proof of retention.';
     } catch (error) {
-      _error = 'Reading the kept copy failed: ${error.runtimeType}.';
+      _error = 'Reading the saved reference failed: ${error.runtimeType}.';
     } finally {
       _end();
     }
+  }
+
+  /// Explicit retry of retain for an unconfirmed reference whose candidate is
+  /// still outstanding and whose media still matches.
+  Future<void> retryRetain(RetainedReference reference) async {
+    if (_busy) {
+      _status = 'Another action is still running. Wait for it to finish.';
+      notifyListeners();
+      return;
+    }
+    final CandidateView? view = _viewFor(reference.candidateId);
+    if (view == null) {
+      _error =
+          'That recovered image is no longer outstanding. '
+          'Retention cannot be confirmed by a retry. Verify or remove the '
+          'reference.';
+      notifyListeners();
+      return;
+    }
+    final StoredMedia? media = view.candidate.media;
+    if (media == null || !_matchesReference(media, reference)) {
+      _error =
+          'The outstanding image no longer matches the saved reference. '
+          'Verify or remove the reference.';
+      notifyListeners();
+      return;
+    }
+    await retain(reference.candidateId);
   }
 
   /// Retries the attach for a saved copy whose candidate is still outstanding.
@@ -885,38 +926,10 @@ final class ReceiptController extends ChangeNotifier {
     }
   }
 
-  /// Confirms an unconfirmed retained reference by reading it once.
-  Future<void> confirmRetained(RetainedReference reference) async {
-    if (!_begin('Confirming kept copy')) {
-      return;
-    }
-    try {
-      final Uint8List bytes = await _gateway.readMedia(reference.toMedia());
-      final HostState current = _host!;
-      final HostState next = current.copyWith(
-        retained: <RetainedReference>[
-          for (final RetainedReference entry in current.retained)
-            entry.sameAs(reference) ? entry.copyWith(confirmed: true) : entry,
-        ],
-      );
-      await _hostStore.save(next);
-      _host = next;
-      _status = 'Kept copy confirmed: ${bytes.length} bytes.';
-    } on MediaAccessException {
-      _error =
-          'The saved reference cannot read the file. '
-          'Keep it as evidence or remove the reference.';
-    } catch (error) {
-      _error = 'Confirming the kept copy failed: ${error.runtimeType}.';
-    } finally {
-      _end();
-    }
-  }
-
-  /// Removes a retained reference from the host index. The file is not
-  /// deleted because ownership already moved to the caller.
+  /// Removes a retained reference from the host index. The file is never
+  /// deleted here, even when the reference is unconfirmed.
   Future<void> forgetRetained(RetainedReference reference) async {
-    if (!_begin('Removing kept reference')) {
+    if (!_begin('Removing saved reference')) {
       return;
     }
     try {
@@ -928,7 +941,8 @@ final class ReceiptController extends ChangeNotifier {
       );
       await _hostStore.save(next);
       _host = next;
-      _status = 'Reference removed. The file was left in place.';
+      _status =
+          'Reference removed from host storage. The file was not deleted.';
     } catch (error) {
       _error = 'Removing the reference failed: ${error.runtimeType}.';
     } finally {
@@ -970,6 +984,11 @@ final class ReceiptController extends ChangeNotifier {
       );
     }).toList();
   }
+
+  bool _matchesReference(StoredMedia media, RetainedReference reference) =>
+      media.relativePath == reference.relativePath &&
+      media.length == reference.length &&
+      media.ownerId == reference.ownerId;
 
   StagedAttachment? _stagedFor(String candidateId) {
     for (final StagedAttachment staged

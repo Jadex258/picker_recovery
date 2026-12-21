@@ -571,13 +571,15 @@ class _ReceiptHomeState extends State<ReceiptHome> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: <Widget>[
-            Text('Kept copies', style: theme.textTheme.titleMedium),
+            Text('Retained references', style: theme.textTheme.titleMedium),
             const SizedBox(height: 4),
             const Text(
               'Retain transfers responsibility for the existing file to the '
               'host. The file stays in place and the package never deletes it. '
               'The full reference, including the owner id, is saved here. '
-              'A path and length alone are not a read handle. Retain does not '
+              'A reference is confirmed only after this app witnesses a '
+              'successful retain for the same image and a matching reference. '
+              'Readable bytes alone do not transfer ownership. Retain does not '
               'close the pending request: accept, discard or abandon it '
               'separately.',
             ),
@@ -593,16 +595,20 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            '${reference.length} bytes · '
+                            '${reference.confirmed ? 'Confirmed retained copy' : 'Unconfirmed retention'}'
+                            ' · ${reference.length} bytes · '
                             'owner ${reference.ownerId == null ? 'missing' : _short(reference.ownerId!)}',
                           ),
                         ),
-                        if (!reference.confirmed)
-                          const Chip(label: Text('Unconfirmed')),
+                        Chip(
+                          label: Text(
+                            reference.confirmed ? 'Confirmed' : 'Unconfirmed',
+                          ),
+                        ),
                       ],
                     ),
                     Text(
-                      '${reference.relativePath} · kept '
+                      '${reference.relativePath} · saved '
                       '${reference.retainedAt.toLocal()}',
                       style: theme.textTheme.bodySmall,
                     ),
@@ -610,20 +616,23 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                       spacing: 8,
                       children: <Widget>[
                         TextButton(
+                          key: Key('verify-retained-${reference.candidateId}'),
                           onPressed: controller.busy
                               ? null
                               : () => controller.readRetained(reference),
                           child: const Text('Verify'),
                         ),
-                        if (!reference.confirmed)
+                        if (!reference.confirmed &&
+                            controller.candidates.any(
+                              (CandidateView view) =>
+                                  view.candidate.id == reference.candidateId,
+                            ))
                           FilledButton.tonal(
-                            key: Key(
-                              'confirm-retained-${reference.candidateId}',
-                            ),
+                            key: Key('retry-retained-${reference.candidateId}'),
                             onPressed: controller.busy
                                 ? null
-                                : () => controller.confirmRetained(reference),
-                            child: const Text('Confirm reference'),
+                                : () => controller.retryRetain(reference),
+                            child: const Text('Retry retain'),
                           ),
                         TextButton(
                           key: Key('forget-retained-${reference.candidateId}'),
@@ -782,10 +791,11 @@ class _ReceiptHomeState extends State<ReceiptHome> {
     final bool? confirmed = await showDialog<bool>(
       context: context,
       builder: (BuildContext context) => AlertDialog(
-        title: const Text('Remove the kept reference?'),
+        title: const Text('Remove the saved reference?'),
         content: const Text(
-          'The reference is removed from the host index. The file itself is '
-          'left in place because the host already owns it.',
+          'The local reference is removed from host storage. The file is '
+          'never deleted by this action, whether or not retention was '
+          'confirmed.',
         ),
         actions: <Widget>[
           TextButton(
@@ -818,8 +828,10 @@ class _ReceiptHomeState extends State<ReceiptHome> {
             'cannot be updated afterwards, the saved copy stays listed for '
             'explicit reconciliation; it is not deleted automatically. '
             'Discard rejects the image and also deletes the package copy. '
-            'Retain transfers responsibility for the existing file to you, '
-            'but it does not close the pending request: accept, discard or '
+            'Retain transfers responsibility for the existing file to you '
+            'only when the call succeeds; a saved reference is unconfirmed '
+            'until then, and readable bytes do not prove the transfer. '
+            'Retain does not close the pending request: accept, discard or '
             'abandon that request separately.',
           ),
           const SizedBox(height: 8),

@@ -35,11 +35,16 @@ package. All images are synthetic.
 - Repeated confirmation reuses the saved copy and does not duplicate an
   attachment.
 - **Discard** is a confirmed destructive decision. **Keep a copy** is
-  `retain`: it transfers responsibility for the existing file to the host. The
-  full reference, including `ownerId`, is saved before the call, so a later
-  host save failure still leaves a usable unconfirmed reference. Retain does
-  not close the pending request, so the app can abandon that request
-  explicitly.
+  `retain`: on success it transfers responsibility for the existing file to
+  the host. The full reference, including `ownerId`, is saved before the call,
+  so a later host save failure still leaves a usable but **unconfirmed**
+  reference. A reference is confirmed only when this app witnesses a
+  successful retain for the same image and a matching reference. Reading the
+  bytes never confirms it: an outstanding candidate is still package-owned and
+  a later discard can delete the file. The app offers an explicit retry while
+  the candidate is outstanding, and removing a reference never deletes the
+  file. Retain does not close the pending request, so the app can abandon that
+  request explicitly.
 - The saved attachments survive an app restart.
 
 ## Run it
@@ -102,5 +107,8 @@ authentication.
 Host storage is durable but not transactional with the package. A crash
 between the host byte write and the metadata write can leave an unreferenced
 file. After `accept`, a failed host index write leaves a saved copy that needs
-an explicit decision; the app does not retry it silently. There is no
-exactly-once promise across the two stores.
+an explicit decision; the app does not retry it silently. A retained reference
+can stay unconfirmed if the process dies around `retain`: the app cannot tell
+whether the package committed, so it keeps the full reference and says so
+instead of claiming the file was kept. There is no exactly-once promise across
+the two stores.
