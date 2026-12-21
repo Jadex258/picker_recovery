@@ -27,8 +27,10 @@ Future<void> recoverAfterRestart(PickerRecovery recovery) async {
     return;
   }
   for (final RecoveredCandidate candidate in report.outstanding) {
-    // Check the account and draft, show the preview, ask the user.
+    // Check the account and draft, show the preview, and ask the user.
+    // Save the bytes to durable host storage before calling accept.
     // A candidate context is a hint, never proof.
+    print(candidate.id);
   }
 }
 ```

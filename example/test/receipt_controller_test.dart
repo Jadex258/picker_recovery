@@ -15,7 +15,9 @@ void main() {
   late ReceiptController controller;
 
   setUp(() async {
-    temporary = await Directory.systemTemp.createTemp('w10-example-test-');
+    temporary = await Directory.systemTemp.createTemp(
+      'receipt-controller-test-',
+    );
     hostStore = HostStore(
       Directory('${temporary.path}/host'),
       installId: 'host-1',
