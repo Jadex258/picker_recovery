@@ -60,14 +60,15 @@ dependencies:
     path: ../picker_recovery
 ```
 
-Or use the repository as a git dependency at a reviewed commit:
+Or use the repository as a git dependency. Replace `<reviewed commit>` with a
+commit you reviewed; do not track a moving branch in production:
 
 ```yaml
 dependencies:
   picker_recovery:
     git:
       url: https://github.com/Jadex258/picker_recovery.git
-      ref: e023c15c7e6d4f6f2baae693eca8aaad4018f1c1
+      ref: <reviewed commit>
 ```
 
 ### Open the owner once
@@ -319,9 +320,17 @@ imported by the package.
 ## Development
 
 The declared SDK constraints are Dart `^3.13.0` and Flutter `>=3.47.0`.
-Development and CI have only been verified with Flutter 3.47.5 (Dart 3.13.4);
-other versions inside the declared range are not tested. Android observations
-come from one API 35 `google_apis/x86_64` emulator, not physical devices.
+The exact minimum was verified with Flutter 3.47.0 (bundled Dart 3.13.0) on an
+isolated SDK: dependency resolution, analysis, the package tests and the
+example tests passed. Development and CI currently use Flutter 3.47.5
+(Dart 3.13.4). Other versions inside the declared range are not tested.
+Android observations come from one API 35 `google_apis/x86_64` emulator, not
+physical devices.
+
+A full `pub downgrade` can resolve `platform 3.0.0`, which no longer compiles
+with Dart 3.13. That is a transitive dependency limitation, not an SDK
+constraint failure. Normal resolution is unaffected, and the package ships no
+override.
 
 ```sh
 flutter pub get
@@ -337,17 +346,18 @@ flutter test
 flutter build apk --debug
 ```
 
-Continuous integration runs the package checks and the example checks for pull
-requests targeting `main`, pushes to `main` and manual dispatches
-(`.github/workflows/ci.yml`).
+Continuous integration runs the package checks and the example checks on
+`ubuntu-latest` with Flutter 3.47.5, for pull requests targeting `main`, pushes
+to `main` and manual dispatches (`.github/workflows/ci.yml`).
 
 ## Tested versions
 
-- Flutter 3.47.5, Dart 3.13.4
+- Flutter 3.47.0, Dart 3.13.0 (isolated SDK; exact declared minimum)
+- Flutter 3.47.5, Dart 3.13.4 (installed environment and CI)
 - `image_picker` 1.2.4, `image_picker_android` 0.8.13+25
 - `path_provider` 2.1.7, `path_provider_android` 2.3.2
 - Android 15 / API 35 emulator (`google_apis`, x86_64)
 
 ## License
 
-Not selected yet.
+BSD 3-Clause. Copyright (c) 2026 Jadex258. See [LICENSE](LICENSE).

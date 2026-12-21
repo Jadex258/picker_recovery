@@ -1,54 +1,51 @@
 ## 0.1.0
 
-- Initial package scaffold and continuous integration.
-- Public domain models for pick contexts with bounded JSON metadata, candidate
-  contexts and outcomes, recovered durable media, and normal pick results.
-- Internal versioned recovery journal with atomic file-backed persistence, a
-  last known valid generation, strict schema validation and explicit degraded
-  state handling.
-- Internal durable media storage with streaming copies, collision-safe
-  destinations, length verification, explicit ownership checks and confined,
-  idempotent cleanup.
-- Internal recovery coordinator that journals a request before launching,
-  serializes state changes, shares one destructive recovery read between
-  concurrent callers, classifies recovered payloads at a persisted instant and
-  requires explicit acknowledgement. `retain` is the only keep operation;
-  accept and discard delete owned media after persisting the decision. Cleanup
-  reports unreferenced media without deleting it.
-- Real `image_picker` adapter. Android lost-data responses are normalized
-  without double counting the legacy single-file accessor, without truncating
-  multiple files and without trusting a type when an error contradicts it.
-  Unsupported platforms refuse lost-data reads without calling the plugin.
-- Public `PickerRecovery` API with `initialize`, `pickImage`,
-  `recoverLostData`, `inspectOutstanding`, `readMedia`, `accept`, `discard`,
-  `retain`, `abandon`, `recoverJournalFromBackup`, `cleanup` and `close`, plus
-  public recovery and cleanup reports.
-- Verified reads of durable media references. Invalid layouts, traversal,
-  symbolic-link escapes, missing files and unrelated references are rejected.
-- `accept` and `retain` now require a complete, readable durable copy and
-  return the new `ResolutionStatus.mediaUnavailable` otherwise. `discard`
-  remains available, and repeated resolutions stay idempotent.
-- Media read references are bound to the durable identity of the media root.
-  A reference issued by one root is refused by another, and a path and length
-  constructed by the caller are metadata, not a read handle.
-- `initialize`, explicit backup recovery and every call that reloads state
-  report `RecoveryStorageException` with an unsupported-version, corrupted or
-  unavailable reason instead of leaking internal journal exceptions. Original
-  files are preserved.
-- Dependencies: `image_picker` for picking and lost data, `path_provider` for
-  the default app-private storage root.
-- Runnable Android example under `example/`: two fictional expense drafts, one
-  app-wide owner, explicit lost-pick checks, candidate review with host checks
-  at confirmation, host-owned durable storage before accept, discard, retain
-  with the full media reference, and explicit abandonment. A staged host record
-  keeps the bytes, chosen request and draft identity across a failed accept or
-  host index write, and an explicit reconciliation path replaces automatic
-  deletion. Retained references stay marked unconfirmed until a successful
-  retain is witnessed for the same image and matching reference; readable
-  bytes never confirm ownership. The example has its own widget and controller
-  tests, and CI runs them from `example/`.
-- Documentation now leads with the failure the package solves, gives a minimal
-  runnable flow and exact unpublished-checkout installation commands, and
-  explains recovery timing, candidate checks, mutually exclusive decisions,
-  degraded storage, platform support, the loss window and the API 35 emulator
-  observations.
+First release of `picker_recovery`.
+
+### What it does
+
+- Recovers a single camera or gallery image that Android lost when the host
+  process died before the result reached the app. A pick is journaled before
+  the platform picker opens, and the lost result is exposed as a candidate
+  after a restart.
+- Keeps a durable, versioned recovery journal and a durable media store with
+  ownership-bound read references. Unresolved work survives restarts.
+- Exposes `PickerRecovery` with `initialize`, `pickImage`, `recoverLostData`,
+  `inspectOutstanding`, `readMedia`, `accept`, `discard`, `retain`, `abandon`,
+  `recoverJournalFromBackup`, `cleanup` and `close`, plus public recovery and
+  cleanup reports.
+
+### Integration requirements
+
+- Use one app-wide picker owner per process. Do not call `image_picker`
+  directly or create a second recovery owner, even with another storage root.
+- Check the account, draft and field yourself, show a preview and ask the user
+  before associating a recovered file. A candidate context is a hint, not a
+  match. Nothing is attached automatically.
+- Save any bytes you need before `accept` or `discard`. After a decision the
+  package deletes its media copy. `retain` is the only keep operation and
+  transfers responsibility for the existing file to the caller; persist the
+  full `StoredMedia` reference including `ownerId`.
+- Treat an empty lost-data read as "not yet", not as cancellation. Pending
+  work is kept.
+- Keep the media root stable. Its owner identity is part of the read handle.
+
+### Platform support
+
+- Android: camera and gallery picks and explicit lost-data recovery.
+- iOS and desktop: ordinary picks through `image_picker`; lost-data recovery
+  reports `RecoveryBlock.platformUnsupported` without calling the plugin.
+- Web: not supported (`dart:io` private storage).
+
+Requires Dart `^3.13.0` and Flutter `>=3.47.0`.
+
+### Limitations
+
+- No exactly-once delivery and no automatic startup recovery.
+- The upstream picker consumes the result before the durable copy. A crash
+  between those steps can lose the payload, and the copy is not retried after
+  a restart because schema v1 keeps no source locator.
+- A recovered file is a candidate, never a proven match.
+- The readability probe is not a lock. `ownerId` is identity, not
+  authentication.
+- Cleanup reports unreferenced media and never deletes it automatically.
