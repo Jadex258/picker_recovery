@@ -1,7 +1,6 @@
 name: picker_recovery
 description: "Recover a single-image camera or gallery pick that Android lost when the host process died."
 version: 0.1.0
-publish_to: none
 repository: https://github.com/Jadex258/picker_recovery
 issue_tracker: https://github.com/Jadex258/picker_recovery/issues
 
