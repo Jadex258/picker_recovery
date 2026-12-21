@@ -484,7 +484,10 @@ class _ReceiptHomeState extends State<ReceiptHome> {
                     key: Key('retain-${candidate.id}'),
                     onPressed: controller.busy
                         ? null
-                        : () => controller.retain(candidate.id),
+                        : () => _runRetainedAction(
+                            context,
+                            () => controller.retain(candidate.id),
+                          ),
                     icon: const Icon(Icons.save_alt),
                     label: const Text('Keep a copy'),
                   ),

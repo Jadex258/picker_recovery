@@ -18,6 +18,7 @@ void main() {
     Object? retainError,
     bool retainCommitsBeforeError = false,
     int? failOnSaveCall,
+    bool withRetained = true,
   }) async {
     tester.view.physicalSize = const Size(320, 480);
     tester.view.devicePixelRatio = 1.0;
@@ -27,16 +28,19 @@ void main() {
         installId: 'host-1',
         activeDraftId: 'draft-lunch',
         attachments: const <AttachmentRecord>[],
-        retained: <RetainedReference>[
-          RetainedReference(
-            candidateId: 'candidate-1',
-            relativePath: 'objects/0123456789abcdef0123456789abcdef.media',
-            length: 4,
-            ownerId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
-            retainedAt: DateTime.now().toUtc(),
-            confirmed: false,
-          ),
-        ],
+        retained: withRetained
+            ? <RetainedReference>[
+                RetainedReference(
+                  candidateId: 'candidate-1',
+                  relativePath:
+                      'objects/0123456789abcdef0123456789abcdef.media',
+                  length: 4,
+                  ownerId: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+                  retainedAt: DateTime.now().toUtc(),
+                  confirmed: false,
+                ),
+              ]
+            : const <RetainedReference>[],
       );
     final HostStorage store = failOnSaveCall == null
         ? memory
@@ -87,6 +91,26 @@ void main() {
       expect(find.textContaining('transferred ownership'), findsWidgets);
     },
   );
+
+  testWidgets('initial retain feedback is visible at the action', (
+    WidgetTester tester,
+  ) async {
+    await pumpRetention(tester, withRetained: false);
+
+    final Finder retain = find.byKey(const Key('retain-candidate-1'));
+    await tester.ensureVisible(retain);
+    await tester.pumpAndSettle();
+    await tester.tap(retain);
+    await tester.pumpAndSettle();
+
+    final Finder feedback = find.byKey(const Key('retention-action-feedback'));
+    expect(feedback, findsOneWidget);
+    final Rect rect = tester.getRect(feedback);
+    final Size viewport =
+        tester.view.physicalSize / tester.view.devicePixelRatio;
+    expect(rect.top, greaterThanOrEqualTo(0));
+    expect(rect.bottom, lessThanOrEqualTo(viewport.height));
+  });
 
   testWidgets('a failed retain keeps the reference unconfirmed and shows it', (
     WidgetTester tester,
