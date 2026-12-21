@@ -37,10 +37,9 @@ Future<void> recoverAfterRestart(PickerRecovery recovery) async {
 
 ## Status
 
-Early development, version 0.1.0. The package is not published on pub.dev
-(`publish_to: none`). It contains the public domain models, the versioned
-recovery journal, the durable media store, the recovery coordinator, a real
-`image_picker` adapter and the public `PickerRecovery` API.
+Version 0.1.0 includes the public domain models, the versioned recovery
+journal, the durable media store, the recovery coordinator, an `image_picker`
+adapter and the public `PickerRecovery` API.
 
 ## Platform support
 
@@ -52,7 +51,14 @@ recovery journal, the durable media store, the recovery coordinator, a real
 
 ## Usage
 
-This package is not on pub.dev. Add this checkout as a path dependency:
+For the hosted release, use the following dependency:
+
+```yaml
+dependencies:
+  picker_recovery: ^0.1.0
+```
+
+For local development, add this checkout as a path dependency:
 
 ```yaml
 dependencies:

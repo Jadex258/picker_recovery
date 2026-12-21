@@ -19,8 +19,17 @@ void main() {
       expect(pubspec['name'], 'picker_recovery');
     });
 
-    test('is configured as an unpublished development package', () {
-      expect(pubspec['publish_to'], 'none');
+    test('keeps the release policy: package publishable, example not', () {
+      // The package is the release candidate, so it has no publication guard.
+      expect(pubspec.containsKey('publish_to'), isFalse);
+
+      // The example is an application and must stay explicitly unpublished.
+      final Object? exampleDocument = loadYaml(
+        File('example/pubspec.yaml').readAsStringSync(),
+      );
+      final Map<Object?, Object?> example =
+          exampleDocument! as Map<Object?, Object?>;
+      expect(example['publish_to'], 'none');
     });
 
     test('has a descriptive summary instead of a template placeholder', () {
