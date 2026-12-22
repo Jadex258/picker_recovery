@@ -3,6 +3,23 @@
 Recovers a single image picked from the camera or the gallery when Android
 killed the host process before the result reached the app.
 
+[![pub version](https://img.shields.io/pub/v/picker_recovery.svg)](https://pub.dev/packages/picker_recovery)
+[![pub points](https://img.shields.io/pub/points/picker_recovery.svg)](https://pub.dev/packages/picker_recovery/score)
+[![main CI](https://github.com/Jadex258/picker_recovery/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Jadex258/picker_recovery/actions/workflows/ci.yml)
+
+Package: [pub.dev/packages/picker_recovery](https://pub.dev/packages/picker_recovery).
+Runnable example: [example/](example).
+
+## Install
+
+```sh
+flutter pub add picker_recovery
+```
+
+Use it when an Android app picks one image from the camera or gallery and the
+host process may die while the picker is in front. A normal ephemeral pick that
+is never recovered does not need it.
+
 ## The failure it solves
 
 Android can destroy your app while the camera or photo picker is in front.
@@ -51,14 +68,7 @@ adapter and the public `PickerRecovery` API.
 
 ## Usage
 
-For the hosted release, use the following dependency:
-
-```yaml
-dependencies:
-  picker_recovery: ^0.1.0
-```
-
-For local development, add this checkout as a path dependency:
+For an unreleased checkout, add this checkout as a path dependency:
 
 ```yaml
 dependencies:
