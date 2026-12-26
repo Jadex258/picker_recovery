@@ -1,10 +1,10 @@
-## Unreleased
+## 0.2.0
 
-- Fixed retained-image cleanup so a retained copy is protected from later package cleanup and is not deleted after journal backup recovery or replay. The published 0.1.0 release can delete a retained copy during later cleanup.
-- Legacy (0.1.0) copies that cannot prove safe deletion are refused for automatic deletion, including ordinary pre-upgrade disposal. A committed accept/discard may report `mediaCleanupFailed`; refused cleanup can keep image bytes, records, requests, and context until a safe deletion path exists. Repeated cleanup passes over the same refused records are stable, but additional refused items can accumulate.
+- Fixed retained-image cleanup so a retained copy is protected from later package cleanup and is not deleted after journal backup recovery or replay. In published 0.1.0, a successful `retain` followed by loss of the latest journal, explicit recovery of a prior unresolved record, and a later destructive decision could result in loss of the retained copy during cleanup. Repair alone did not delete the image in the reproduced regression.
+- Legacy (0.1.0) copies that cannot prove safe deletion are refused for automatic deletion, including ordinary pre-upgrade disposal. A committed `accept` or `discard` may report `mediaCleanupFailed`; refused cleanup can keep image bytes, records, requests, and context until a safe deletion path exists. Repeated cleanup passes over the same refused records are stable, but additional refused items can accumulate.
 - Transient permission-read storage I/O during cleanup/protection is reported as a retryable failure (not a refusal) and does not remint deletion rights.
 - Documented that a housekeeping interruption can leave a small orphan permission record after image deletion; it is not reusable and is not counted as image data.
-
+- Added migration guidance for upgrading from 0.1.0: keep independent copies of important retained media and complete original references before upgrade.
 ## 0.1.0
 
 First release of `picker_recovery`.
@@ -56,3 +56,4 @@ Requires Dart `^3.13.0` and Flutter `>=3.47.0`.
 - The readability probe is not a lock. `ownerId` is identity, not
   authentication.
 - Cleanup reports unreferenced media and never deletes it automatically.
+
