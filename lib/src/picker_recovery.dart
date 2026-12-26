@@ -198,15 +198,20 @@ final class PickerRecovery {
   /// Acknowledges a candidate for one explicitly chosen request.
   ///
   /// Check the account and draft first and confirm the association with the
-  /// user: a context is only a candidate. The decision is persisted before the
-  /// package copy is deleted, so save what you need before calling this.
+  /// user: a context is only a candidate. The decision is persisted before any
+  /// package-owned deletion attempt, so save what you need before calling this.
   ///
   /// [accept] and [retain] are mutually exclusive terminal decisions. If the
-  /// application wants to keep the file, call [retain] instead; it transfers
-  /// the media without associating it. [discard] is the explicit rejection.
+  /// application wants to keep the file, call [retain] instead; it keeps the
+  /// media without associating it. [discard] is the explicit rejection.
   ///
   /// Returns [ResolutionStatus.mediaUnavailable] without changing anything
   /// when the candidate has no complete, readable durable copy.
+  ///
+  /// Returns [ResolutionStatus.mediaCleanupFailed] when the decision was
+  /// persisted but safe deletion could not be established. The package copy may
+  /// remain on disk; keep your own durable copy before treating the decision as
+  /// physically complete.
   ///
   /// The copy is checked with a bounded read probe before the decision. That
   /// proves readability at decision time; it does not lock the file against
@@ -216,20 +221,22 @@ final class PickerRecovery {
     required String requestId,
   }) async => _ready.accept(candidateId, requestId: requestId);
 
-  /// Rejects a candidate and deletes its package copy after persisting the
+  /// Rejects a candidate and attempts package-copy deletion after persisting the
   /// decision.
   ///
   /// Use this for a candidate the user did not pick or that cannot be used.
   /// It still resolves a candidate whose copy is incomplete or unreadable.
-  /// [retain] is the keep operation.
+  /// A [ResolutionStatus.mediaCleanupFailed] result means the decision is
+  /// persisted but safe deletion could not be established; the package copy may
+  /// remain. [retain] is the keep operation.
   Future<ResolutionResult> discard(String candidateId) async =>
       _ready.discard(candidateId);
 
-  /// Transfers a candidate's media to the caller without associating it.
+  /// Keeps a candidate's media for the caller without associating it.
   ///
-  /// This is the only keep operation. The returned media is caller-owned and
-  /// the package never deletes it. [accept] and [retain] are mutually
-  /// exclusive terminal decisions.
+  /// This is the only keep operation. The package protects the copy from
+  /// package deletion and does not delete it during cleanup. [accept] and
+  /// [retain] are mutually exclusive terminal decisions.
   ///
   /// Retaining does not close the correlated request. A pending request stays
   /// pending until [accept], [discard] or [abandon] resolves or closes it.

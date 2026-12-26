@@ -114,6 +114,12 @@ abstract interface class MediaStore {
   /// length differs from [media].
   Future<MediaCleanupResult> delete(StoredMedia media);
 
+  /// Revokes deletion authority for one verified package-owned file.
+  ///
+  /// A new-layout object becomes permanently protected before retain commits.
+  /// Legacy-layout objects have no permit and need no write.
+  Future<void> protect(StoredMedia media);
+
   /// Whether [media] names a verified package-owned file.
   ///
   /// Returns false when the file is missing. Throws [MediaReferenceException]

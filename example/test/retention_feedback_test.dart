@@ -88,7 +88,10 @@ void main() {
           tester.view.physicalSize / tester.view.devicePixelRatio;
       expect(rect.top, greaterThanOrEqualTo(0));
       expect(rect.bottom, lessThanOrEqualTo(viewport.height));
-      expect(find.textContaining('transferred ownership'), findsWidgets);
+      expect(
+        find.textContaining('kept the existing file for this app'),
+        findsWidgets,
+      );
     },
   );
 

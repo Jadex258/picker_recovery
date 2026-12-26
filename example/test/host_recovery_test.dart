@@ -292,7 +292,11 @@ void main() {
       expect(controller.busy, isFalse);
       expect(controller.host!.attachments, hasLength(1));
       expect(controller.staged, isEmpty);
-      expect(controller.status, contains('cleanup failed'));
+      // Message reflects withheld/refused deletion possibility.
+      expect(
+        controller.status,
+        contains('safe package media deletion could not be established'),
+      );
       expect(await attachmentFiles(), hasLength(1));
     },
   );
@@ -339,7 +343,10 @@ void main() {
       await controller.retain('candidate-1');
 
       expect(controller.pendingPicks, hasLength(1));
-      expect(controller.status, contains('transferred ownership'));
+      expect(
+        controller.status,
+        contains('kept the existing file for this app'),
+      );
       expect(controller.status ?? '', isNot(contains('outside the package')));
       expect(controller.retained.single.confirmed, isTrue);
     },

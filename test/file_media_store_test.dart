@@ -188,7 +188,7 @@ void main() {
       expect(media.length, bytes.length);
       expect(
         media.relativePath,
-        matches(RegExp(r'^objects/[0-9a-f]{32}\.media$')),
+        matches(RegExp(r'^objects/[0-9a-f]{32}\.p1\.media$')),
       );
       expect(media.relativePath, isNot(contains('upstream')));
       expect(await _mediaFile(media).readAsBytes(), bytes);
@@ -524,7 +524,13 @@ void main() {
         ids: () => id,
         faults: (MediaPhase phase) {
           if (phase == MediaPhase.afterDestinationReserve) {
-            final File reservation = _objectFile(id);
+            // New copies reserve <id>.p1.media (legacy name no longer used).
+            final File reservation = File(
+              _join(
+                _join(_mediaRoot.path, kMediaObjectsDirectoryName),
+                '$id.p1.media',
+              ),
+            );
             reservation.deleteSync();
             Directory(reservation.path).createSync();
           }
@@ -728,10 +734,12 @@ void main() {
         final StoredMedia media = await store.copyFrom(source.path);
         await store.close();
 
-        expect(attempts, 3);
+        // Each reservation attempt now reserves media + permit (2 creates).
+        // Two collisions on the media reservation, then a successful media+permit pair.
+        expect(attempts, 4);
         expect(
           media.relativePath,
-          '$kMediaObjectsDirectoryName/${ids[2]}$kMediaFileSuffix',
+          '$kMediaObjectsDirectoryName/${ids[2]}$kMediaV1FileSuffix',
         );
       },
     );
@@ -1647,6 +1655,12 @@ void main() {
       expect(snapshot.state.candidates, isEmpty);
       final StoredMedia orphan = inventory.committed.single;
       expect(await _mediaFile(orphan).readAsBytes(), bytes);
+      final String ownerId = await afterRestart.ownershipId();
+      final StoredMedia ownedOrphan = StoredMedia(
+        relativePath: orphan.relativePath,
+        length: orphan.length,
+        ownerId: ownerId,
+      );
 
       final StoredMedia referenced = await afterRestart.copyFrom(source.path);
       expect(referenced.relativePath, isNot(orphan.relativePath));
@@ -1659,7 +1673,7 @@ void main() {
       expect((await afterRestart.inventory()).committed, hasLength(2));
 
       expect(
-        (await afterRestart.delete(orphan)).outcome,
+        (await afterRestart.delete(ownedOrphan)).outcome,
         MediaCleanupOutcome.deleted,
       );
       expect(await _mediaFile(referenced).exists(), isTrue);

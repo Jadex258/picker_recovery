@@ -471,9 +471,9 @@ final class ReceiptController extends ChangeNotifier {
         }
       }
 
-      // Both the bytes and their metadata are durable now. From here the
-      // package copy may be destroyed, so the host copy is never deleted
-      // automatically.
+      // Both the bytes and their metadata are durable now. The package may
+      // attempt deletion only when it can prove the copy is disposable. The host
+      // copy is never deleted automatically.
       final StagedAttachment durableStage = staged;
       acceptAttempted = true;
       final ResolutionResult resolution;
@@ -542,7 +542,9 @@ final class ReceiptController extends ChangeNotifier {
       _host = next;
       _status = status == ResolutionStatus.mediaCleanupFailed
           ? 'Receipt attached to ${draft.title}. The decision was saved, but '
-                'package media cleanup failed. Run cleanup later.'
+                'safe package media deletion could not be established. The '
+                'package copy may remain; keep the saved copy and run cleanup '
+                'later if needed.'
           : 'Receipt attached to ${draft.title}.';
     } catch (_) {
       final HostState? durable = await _reloadHost();
@@ -659,21 +661,21 @@ final class ReceiptController extends ChangeNotifier {
             await _hostStore.save(next);
             _host = next;
             _status =
-                'The package transferred ownership of the existing file. '
-                'It stays where it is and the package will not delete it. '
-                'The reference is confirmed in host storage.';
+                'The package kept the existing file for this app. '
+                'It stays where it is and package cleanup will not delete it. '
+                'The reference is confirmed in host storage for this witnessed retain.';
           } catch (_) {
             await _reloadHost();
             _error =
-                'The package transferred the file, but the host could not '
+                'The retain call succeeded, but the host could not '
                 'store the confirmation. The reference remains unconfirmed '
                 'with path ${pending.relativePath} and owner ${pending.ownerId}. '
                 'Readable bytes alone will not confirm it.';
           }
         }
       } else if (result.status == ResolutionStatus.mediaUnavailable) {
-        // The package still owns the file, so withdraw the unconfirmed
-        // reference and leave the candidate visible.
+        // No transfer was made, so withdraw the unconfirmed reference and leave
+        // the candidate visible.
         final HostState current = _host!;
         final HostState next = current.copyWith(
           retained: current.retained
@@ -691,7 +693,7 @@ final class ReceiptController extends ChangeNotifier {
         }
         _error =
             'No complete readable copy was available, so the package made no '
-            'transfer. The image is still outstanding and can be discarded.';
+            'retain handoff. The image is still outstanding and can be discarded.';
       } else if (result.status == ResolutionStatus.alreadyResolved) {
         _error =
             'The package reports this image as already resolved. '
@@ -735,8 +737,10 @@ final class ReceiptController extends ChangeNotifier {
 
   /// Non-destructive check that the saved reference can read the file.
   ///
-  /// Readability never confirms ownership: an outstanding candidate's file is
-  /// still package-owned and can be deleted by a later discard.
+  /// Readability never confirms ownership. Repair can replay an already
+  /// retained file, and current status, readability or `alreadyResolved` do not
+  /// prove which earlier decision occurred. Only a witnessed successful retain
+  /// for the exact same reference confirms the handoff.
   Future<void> readRetained(RetainedReference reference) async {
     if (!_begin('Reading saved reference')) {
       return;

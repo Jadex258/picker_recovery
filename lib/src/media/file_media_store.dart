@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -12,14 +13,37 @@ const String kMediaObjectsDirectoryName = 'objects';
 /// Directory under the media root that holds temporary copies.
 const String kMediaIncomingDirectoryName = 'incoming';
 
-/// Suffix of a committed media file.
+/// Suffix of a committed legacy media file.
 const String kMediaFileSuffix = '.media';
+
+/// Suffix of a committed new-format media file.
+const String kMediaV1FileSuffix = '.p1.media';
+
+/// Suffix of the deletion-permit record for a new-format media file.
+const String kMediaPermitSuffix = '.p1.right';
+
+/// Suffix of a temporary permit replacement.
+const String kMediaPermitTempSuffix = '.p1.right.tmp';
+
+/// Canonical permit format version.
+const int kMediaPermitFormat = 1;
+
+/// Canonical permit state allowing one verified deletion.
+const String kMediaPermitDeletable = 'deletable';
+
+/// Canonical permit state that permanently forbids deletion.
+const String kMediaPermitProtected = 'protected';
 
 /// Suffix of a temporary media copy.
 const String kMediaTempFileSuffix = '.part';
 
 /// Name of the durable owner identity file at the media root.
 const String kMediaOwnerFileName = 'owner.id';
+
+/// Maximum bytes accepted for a canonical permit record.
+///
+/// A valid permit is much smaller; this bounds reads before decoding.
+const int kMaxPermitBytes = 512;
 
 /// Default maximum bytes read or written per chunk during a copy.
 const int kMediaCopyChunkSize = 64 * 1024;
@@ -168,6 +192,8 @@ final class FileMediaStore implements MediaStore {
     this.exclusiveFileCreator,
     this.directoryLister,
     this.tempWriterFactory,
+    this.protectTempNameForTest,
+    this.beforePermitReadForTest,
   }) {
     if (chunkSize < 1 || chunkSize > kMediaCopyChunkSize) {
       throw ArgumentError(
@@ -196,6 +222,12 @@ final class FileMediaStore implements MediaStore {
 
   /// Optional test-only temporary writer factory.
   final MediaTempWriterFactory? tempWriterFactory;
+
+  /// Optional test-only temp name for protect permit replacement.
+  final String Function(String permitFileName)? protectTempNameForTest;
+
+  /// Optional test-only hook before reading a permit file.
+  final void Function(String permitFileName)? beforePermitReadForTest;
 
   final Random _random = Random.secure();
   Future<void> _tail = Future<void>.value();
@@ -247,8 +279,10 @@ final class FileMediaStore implements MediaStore {
         _fault(MediaPhase.afterSourceOpen);
 
         await _ensureRoot();
+        final String ownerId = await _readOwnerId();
         File? temp;
         File? reservation;
+        File? permitFile;
         bool committed = false;
         try {
           _fault(MediaPhase.beforeTempCreate);
@@ -271,8 +305,12 @@ final class FileMediaStore implements MediaStore {
           _fault(MediaPhase.afterLengthCheck);
 
           _fault(MediaPhase.beforeDestinationReserve);
-          final _Reservation reserved = await _reserveDestination();
+          final _Reservation reserved = await _reserveDestination(
+            ownerId: ownerId,
+            length: copied,
+          );
           reservation = reserved.file;
+          permitFile = reserved.permitFile;
           _fault(MediaPhase.afterDestinationReserve);
 
           _fault(MediaPhase.beforeCommit);
@@ -287,7 +325,7 @@ final class FileMediaStore implements MediaStore {
           return StoredMedia(
             relativePath: reserved.relativePath,
             length: copied,
-            ownerId: await _ensureOwnerId(),
+            ownerId: ownerId,
           );
         } finally {
           if (!committed) {
@@ -297,9 +335,98 @@ final class FileMediaStore implements MediaStore {
             if (reservation != null) {
               await _deleteQuietly(reservation);
             }
+            // Permit was published only for this failed unpublished copy.
+            if (permitFile != null) {
+              await _deleteQuietly(permitFile);
+            }
           }
         }
       });
+
+  @override
+  Future<void> protect(StoredMedia media) => _serialized(() async {
+    _checkOpen();
+    final _MediaLayout? layout = _layoutOf(media);
+    if (layout == null) {
+      throw const MediaReferenceException();
+    }
+    if (layout.isLegacy) {
+      // Legacy media has no permit and is never deletable by new code.
+      return;
+    }
+    final String ownerId = await _readOwnerId();
+    if (media.ownerId == null || media.ownerId != ownerId) {
+      throw const MediaReferenceException();
+    }
+    // Validate the media itself is a real, confined, owned object.
+    final _MediaState state = await _inspect(media, layout);
+    switch (state) {
+      case _MediaMissing():
+      case _MediaRefused():
+        throw const MediaReferenceException();
+      case _MediaUnreadable():
+        throw const MediaPersistenceException();
+      case _MediaValid():
+        break;
+    }
+
+    final _PermitRecord current = await _readPermit(
+      layout: layout,
+      ownerId: ownerId,
+      length: media.length,
+    );
+    if (current.isProtected) {
+      return; // idempotent
+    }
+    if (!current.isDeletable) {
+      throw const MediaReferenceException();
+    }
+
+    final _PermitRecord protected = _PermitRecord(
+      format: kMediaPermitFormat,
+      state: kMediaPermitProtected,
+      ownerId: ownerId,
+      relativePath: layout.relativePath,
+      length: media.length,
+    );
+    final List<int> bytes = _encodePermit(protected);
+    final Directory objects = Directory(
+      _join(directory.path, kMediaObjectsDirectoryName),
+    );
+    final File permit = File(_join(objects.path, layout.permitFileName));
+    final String tempName =
+        protectTempNameForTest?.call(layout.permitFileName) ??
+        '${layout.permitFileName}.tmp.${_randomId()}';
+    final File temp = File(_join(objects.path, tempName));
+    var tempOwned = false;
+    try {
+      await _createExclusive(temp);
+      tempOwned = true;
+      await _writePermitFileExclusive(temp, bytes);
+      await _verifyPermitBytes(temp, bytes);
+      await temp.rename(permit.path);
+      tempOwned = false;
+    } on FileSystemException {
+      if (tempOwned) {
+        await _deleteQuietly(temp);
+      }
+      throw const MediaPersistenceException();
+    } catch (_) {
+      if (tempOwned) {
+        await _deleteQuietly(temp);
+      }
+      rethrow;
+    }
+    // Re-read and verify final protection before returning.
+    final _PermitRecord verified = await _readPermit(
+      layout: layout,
+      ownerId: ownerId,
+      length: media.length,
+    );
+    if (!verified.isProtected) {
+      throw const MediaPersistenceException();
+    }
+  });
 
   @override
   Future<MediaCleanupResult> delete(StoredMedia media) => _serialized(() async {
@@ -322,10 +449,71 @@ final class FileMediaStore implements MediaStore {
       case _MediaUnreadable():
         return const MediaCleanupResult(MediaCleanupOutcome.failed);
       case _MediaValid(:final File file):
+        // Legacy names are permanently protected. New names require a valid
+        // deletable permit for this exact root/path/length and owner.
+        if (layout.isLegacy) {
+          return const MediaCleanupResult(MediaCleanupOutcome.refused);
+        }
+        final String ownerId;
+        try {
+          ownerId = await _readOwnerId();
+        } on MediaReferenceException {
+          return const MediaCleanupResult(MediaCleanupOutcome.refused);
+        } on MediaPersistenceException {
+          return const MediaCleanupResult(MediaCleanupOutcome.failed);
+        } on MediaException {
+          return const MediaCleanupResult(MediaCleanupOutcome.refused);
+        }
+        // Missing or mismatched owner identity cannot authorize deletion.
+        if (media.ownerId == null || media.ownerId != ownerId) {
+          return const MediaCleanupResult(MediaCleanupOutcome.refused);
+        }
+        final _PermitRecord permit;
+        try {
+          permit = await _readPermit(
+            layout: layout,
+            ownerId: ownerId,
+            length: media.length,
+          );
+        } on MediaReferenceException {
+          return const MediaCleanupResult(MediaCleanupOutcome.refused);
+        } on MediaPersistenceException {
+          return const MediaCleanupResult(MediaCleanupOutcome.failed);
+        } on MediaException {
+          return const MediaCleanupResult(MediaCleanupOutcome.failed);
+        }
+        if (!permit.isDeletable) {
+          return const MediaCleanupResult(MediaCleanupOutcome.refused);
+        }
         try {
           await file.delete();
         } on FileSystemException {
           return const MediaCleanupResult(MediaCleanupOutcome.failed);
+        }
+        // Best effort: remove only the matching permit. A stranded record is
+        // never reusable and never counts as another image deletion.
+        try {
+          final File permitFile = File(
+            _join(
+              directory.path,
+              _join(kMediaObjectsDirectoryName, layout.permitFileName),
+            ),
+          );
+          final List<int> bytes = await _readBoundedBytes(
+            permitFile,
+            kMaxPermitBytes,
+          );
+          final _PermitRecord current = _parsePermit(
+            bytes,
+            layout: layout,
+            ownerId: ownerId,
+            length: media.length,
+          );
+          if (current.isDeletable) {
+            await permitFile.delete();
+          }
+        } catch (_) {
+          // Ignore: media is already gone; sidecar cleanup is not deletion.
         }
         return const MediaCleanupResult(MediaCleanupOutcome.deleted);
     }
@@ -357,7 +545,7 @@ final class FileMediaStore implements MediaStore {
     if (layout == null) {
       throw const MediaReferenceException();
     }
-    if (media.ownerId != await _ensureOwnerId()) {
+    if (media.ownerId != await _readOwnerId()) {
       throw const MediaReferenceException();
     }
     final _MediaState state = await _inspect(media, layout);
@@ -379,7 +567,7 @@ final class FileMediaStore implements MediaStore {
     if (layout == null) {
       throw const MediaReferenceException();
     }
-    if (media.ownerId != await _ensureOwnerId()) {
+    if (media.ownerId != await _readOwnerId()) {
       throw const MediaReferenceException();
     }
     final _MediaState state = await _inspect(media, layout);
@@ -691,25 +879,79 @@ final class FileMediaStore implements MediaStore {
     throw const MediaPersistenceException();
   }
 
-  Future<_Reservation> _reserveDestination() async {
+  Future<_Reservation> _reserveDestination({
+    required String ownerId,
+    required int length,
+  }) async {
     final Directory objects = Directory(
       _join(directory.path, kMediaObjectsDirectoryName),
     );
     for (int attempt = 0; attempt < 8; attempt++) {
       final String id = _nextObjectId();
-      final String name = '$id$kMediaFileSuffix';
-      final File file = File(_join(objects.path, name));
+      final _MediaLayout layout = _MediaLayout(id, isLegacy: false);
+      final File file = File(_join(objects.path, layout.fileName));
+      final File permit = File(_join(objects.path, layout.permitFileName));
+      // Never reuse a surviving record or collide with a stranded sidecar.
+      if (await FileSystemEntity.type(file.path, followLinks: false) !=
+              FileSystemEntityType.notFound ||
+          await FileSystemEntity.type(permit.path, followLinks: false) !=
+              FileSystemEntityType.notFound) {
+        continue;
+      }
+      File? createdFile;
+      File? createdPermit;
       try {
         await _createExclusive(file);
+        createdFile = file;
+        await _createExclusive(permit);
+        createdPermit = permit;
+
+        final _PermitRecord record = _PermitRecord(
+          format: kMediaPermitFormat,
+          state: kMediaPermitDeletable,
+          ownerId: ownerId,
+          relativePath: layout.relativePath,
+          length: length,
+        );
+        final List<int> bytes = _encodePermit(record);
+        await _writePermitFileExclusive(permit, bytes);
+        await _verifyPermitBytes(permit, bytes);
+        // Re-read and validate before publishing media.
+        final _PermitRecord verified = await _readPermit(
+          layout: layout,
+          ownerId: ownerId,
+          length: length,
+        );
+        if (!verified.isDeletable) {
+          throw const MediaPersistenceException();
+        }
+
         return _Reservation(
           file: file,
-          relativePath: '$kMediaObjectsDirectoryName/$name',
+          relativePath: layout.relativePath,
+          layout: layout,
+          permitFile: permit,
         );
       } on FileSystemException catch (error) {
-        if (await _isNameCollision(error, file)) {
+        if (createdPermit != null) {
+          await _deleteQuietly(createdPermit);
+        }
+        if (createdFile != null) {
+          await _deleteQuietly(createdFile);
+        }
+        if (await _isNameCollision(error, file) ||
+            await _isNameCollision(error, permit)) {
           continue;
         }
         throw const MediaPersistenceException();
+      } on MediaException {
+        if (createdPermit != null) {
+          await _deleteQuietly(createdPermit);
+        }
+        if (createdFile != null) {
+          await _deleteQuietly(createdFile);
+        }
+        rethrow;
       }
     }
     throw const MediaDestinationExistsException();
@@ -861,35 +1103,252 @@ final class FileMediaStore implements MediaStore {
     }
   }
 
+  Future<String> _readOwnerId() async {
+    await _ensureOwnerRoot();
+    final File file = File(_join(directory.path, kMediaOwnerFileName));
+    final FileSystemEntityType type = await FileSystemEntity.type(
+      file.path,
+      followLinks: false,
+    );
+    String? id;
+    if (type == FileSystemEntityType.notFound) {
+      id = _randomId();
+      try {
+        await file.writeAsString(id, flush: true);
+      } on FileSystemException {
+        throw const MediaPersistenceException();
+      }
+    } else if (type == FileSystemEntityType.file) {
+      try {
+        id = (await file.readAsString()).trim();
+      } on FileSystemException {
+        throw const MediaRootException();
+      }
+    } else {
+      throw const MediaRootException();
+    }
+    if (!_objectIdPattern.hasMatch(id)) {
+      throw const MediaRootException();
+    }
+    _ownerId = id;
+    return id;
+  }
+
+  List<int> _encodePermit(_PermitRecord record) {
+    // Canonical JSON with fixed key order and no optional fields.
+    final String json =
+        '{"format":${record.format},"length":${record.length},"ownerId":"${record.ownerId}","relativePath":"${record.relativePath}","state":"${record.state}"}';
+    return utf8.encode(json);
+  }
+
+  _PermitRecord _parsePermit(
+    List<int> bytes, {
+    required _MediaLayout layout,
+    required String ownerId,
+    required int length,
+  }) {
+    final Object? raw;
+    try {
+      raw = jsonDecode(utf8.decode(bytes));
+    } catch (_) {
+      throw const MediaReferenceException();
+    }
+    if (raw is! Map<String, Object?>) {
+      throw const MediaReferenceException();
+    }
+    const keys = {'format', 'length', 'ownerId', 'relativePath', 'state'};
+    if (raw.length != keys.length || !raw.keys.every(keys.contains)) {
+      throw const MediaReferenceException();
+    }
+    final format = raw['format'];
+    final recLength = raw['length'];
+    final recOwner = raw['ownerId'];
+    final recPath = raw['relativePath'];
+    final recState = raw['state'];
+    if (format is! int ||
+        recLength is! int ||
+        recOwner is! String ||
+        recPath is! String ||
+        recState is! String) {
+      throw const MediaReferenceException();
+    }
+    if (format != kMediaPermitFormat) {
+      throw const MediaReferenceException();
+    }
+    if (recState != kMediaPermitDeletable &&
+        recState != kMediaPermitProtected) {
+      throw const MediaReferenceException();
+    }
+    if (!_objectIdPattern.hasMatch(recOwner)) {
+      throw const MediaReferenceException();
+    }
+    if (recLength != length || recLength <= 0) {
+      throw const MediaReferenceException();
+    }
+    if (recOwner != ownerId) {
+      throw const MediaReferenceException();
+    }
+    if (recPath != layout.relativePath) {
+      throw const MediaReferenceException();
+    }
+    final record = _PermitRecord(
+      format: format,
+      state: recState,
+      ownerId: recOwner,
+      relativePath: recPath,
+      length: recLength,
+    );
+    final canonical = _encodePermit(record);
+    if (bytes.length != canonical.length) {
+      throw const MediaReferenceException();
+    }
+    for (var i = 0; i < bytes.length; i++) {
+      if (bytes[i] != canonical[i]) {
+        throw const MediaReferenceException();
+      }
+    }
+    return record;
+  }
+
+  Future<_PermitRecord> _readPermit({
+    required _MediaLayout layout,
+    required String ownerId,
+    required int length,
+  }) async {
+    if (layout.isLegacy) {
+      throw const MediaReferenceException();
+    }
+    final File file = File(
+      _join(
+        directory.path,
+        _join(kMediaObjectsDirectoryName, layout.permitFileName),
+      ),
+    );
+    final FileSystemEntityType type;
+    try {
+      type = await FileSystemEntity.type(file.path, followLinks: false);
+    } on FileSystemException {
+      throw const MediaPersistenceException();
+    }
+    if (type != FileSystemEntityType.file) {
+      throw const MediaReferenceException();
+    }
+    final String canonicalObjects;
+    final String canonicalFile;
+    try {
+      final String canonicalRoot = await directory.resolveSymbolicLinks();
+      canonicalObjects = await Directory(
+        _join(directory.path, kMediaObjectsDirectoryName),
+      ).resolveSymbolicLinks();
+      if (!_samePath(
+        canonicalObjects,
+        _join(canonicalRoot, kMediaObjectsDirectoryName),
+      )) {
+        throw const MediaReferenceException();
+      }
+      canonicalFile = await file.resolveSymbolicLinks();
+    } on MediaReferenceException {
+      rethrow;
+    } on FileSystemException {
+      throw const MediaPersistenceException();
+    }
+    if (!_samePath(
+      canonicalFile,
+      _join(canonicalObjects, layout.permitFileName),
+    )) {
+      throw const MediaReferenceException();
+    }
+    final List<int> bytes;
+    try {
+      beforePermitReadForTest?.call(layout.permitFileName);
+      bytes = await _readBoundedBytes(file, kMaxPermitBytes);
+    } on MediaReferenceException {
+      rethrow;
+    } on FileSystemException {
+      throw const MediaPersistenceException();
+    }
+    return _parsePermit(
+      bytes,
+      layout: layout,
+      ownerId: ownerId,
+      length: length,
+    );
+  }
+
+  Future<void> _writePermitFileExclusive(File file, List<int> bytes) async {
+    final RandomAccessFile handle = await file.open(mode: FileMode.writeOnly);
+    try {
+      await handle.writeFrom(bytes);
+      await handle.flush();
+    } finally {
+      await handle.close();
+    }
+  }
+
+  Future<void> _verifyPermitBytes(File file, List<int> expected) async {
+    final List<int> actual;
+    try {
+      actual = await _readBoundedBytes(file, kMaxPermitBytes);
+    } on MediaReferenceException {
+      throw const MediaPersistenceException();
+    } on FileSystemException {
+      throw const MediaPersistenceException();
+    }
+    if (actual.length != expected.length) {
+      throw const MediaPersistenceException();
+    }
+    for (var i = 0; i < actual.length; i++) {
+      if (actual[i] != expected[i]) {
+        throw const MediaPersistenceException();
+      }
+    }
+  }
+
   _MediaLayout? _layoutOf(StoredMedia media) {
     final List<String> segments = media.relativePath.split('/');
     if (segments.length != 2 || segments.first != kMediaObjectsDirectoryName) {
       return null;
     }
-    final String name = segments.last;
-    if (!name.endsWith(kMediaFileSuffix)) {
-      return null;
-    }
-    final String id = name.substring(0, name.length - kMediaFileSuffix.length);
-    if (!_objectIdPattern.hasMatch(id)) {
-      return null;
-    }
-    return _MediaLayout(id);
+    return _layoutOfFileName(segments.last);
   }
 
-  bool _isObjectFileName(String name) {
-    if (!name.endsWith(kMediaFileSuffix)) {
-      return false;
+  _MediaLayout? _layoutOfFileName(String name) {
+    if (name.endsWith(kMediaV1FileSuffix)) {
+      final String id = name.substring(
+        0,
+        name.length - kMediaV1FileSuffix.length,
+      );
+      if (!_objectIdPattern.hasMatch(id)) {
+        return null;
+      }
+      return _MediaLayout(id, isLegacy: false);
     }
-    final String id = name.substring(0, name.length - kMediaFileSuffix.length);
-    return _objectIdPattern.hasMatch(id);
+    if (name.endsWith(kMediaFileSuffix)) {
+      final String id = name.substring(
+        0,
+        name.length - kMediaFileSuffix.length,
+      );
+      // Legacy only: a new-format name would have matched .p1.media above.
+      if (!_objectIdPattern.hasMatch(id)) {
+        return null;
+      }
+      return _MediaLayout(id, isLegacy: true);
+    }
+    return null;
   }
+
+  bool _isObjectFileName(String name) => _layoutOfFileName(name) != null;
 
   Future<_MediaState> _inspect(StoredMedia media, _MediaLayout layout) async {
-    final FileSystemEntityType rootType = await FileSystemEntity.type(
-      directory.path,
-      followLinks: false,
-    );
+    final FileSystemEntityType rootType;
+    try {
+      rootType = await FileSystemEntity.type(
+        directory.path,
+        followLinks: false,
+      );
+    } on FileSystemException {
+      throw const MediaRootException();
+    }
     if (rootType == FileSystemEntityType.notFound) {
       return const _MediaMissing();
     }
@@ -907,10 +1366,15 @@ final class FileMediaStore implements MediaStore {
     final Directory objects = Directory(
       _join(directory.path, kMediaObjectsDirectoryName),
     );
-    final FileSystemEntityType objectsType = await FileSystemEntity.type(
-      objects.path,
-      followLinks: false,
-    );
+    final FileSystemEntityType objectsType;
+    try {
+      objectsType = await FileSystemEntity.type(
+        objects.path,
+        followLinks: false,
+      );
+    } on FileSystemException {
+      return const _MediaUnreadable();
+    }
     if (objectsType == FileSystemEntityType.notFound) {
       return const _MediaMissing();
     }
@@ -931,13 +1395,13 @@ final class FileMediaStore implements MediaStore {
       return const _MediaRefused();
     }
 
-    final File file = File(
-      _join(objects.path, '${layout.id}$kMediaFileSuffix'),
-    );
-    final FileSystemEntityType type = await FileSystemEntity.type(
-      file.path,
-      followLinks: false,
-    );
+    final File file = File(_join(objects.path, layout.fileName));
+    final FileSystemEntityType type;
+    try {
+      type = await FileSystemEntity.type(file.path, followLinks: false);
+    } on FileSystemException {
+      return const _MediaUnreadable();
+    }
     if (type == FileSystemEntityType.notFound) {
       return const _MediaMissing();
     }
@@ -951,10 +1415,7 @@ final class FileMediaStore implements MediaStore {
     } on FileSystemException {
       return const _MediaUnreadable();
     }
-    if (!_samePath(
-      canonicalFile,
-      _join(canonicalObjects, '${layout.id}$kMediaFileSuffix'),
-    )) {
+    if (!_samePath(canonicalFile, _join(canonicalObjects, layout.fileName))) {
       return const _MediaRefused();
     }
 
@@ -975,6 +1436,27 @@ final class FileMediaStore implements MediaStore {
       await file.delete();
     } on FileSystemException {
       // A leftover temporary file is incomplete, never committed media.
+    }
+  }
+
+  Future<List<int>> _readBoundedBytes(File file, int maxBytes) async {
+    final RandomAccessFile handle = await file.open(mode: FileMode.read);
+    try {
+      final int length = await handle.length();
+      if (length < 0 || length > maxBytes) {
+        throw const MediaReferenceException();
+      }
+      final Uint8List bytes = await handle.read(length);
+      if (bytes.length != length) {
+        throw const MediaReferenceException();
+      }
+      final int extra = await handle.readByte();
+      if (extra != -1) {
+        throw const MediaReferenceException();
+      }
+      return bytes;
+    } finally {
+      await handle.close();
     }
   }
 
@@ -1010,16 +1492,48 @@ final class _RandomAccessFileWriter implements MediaTempWriter {
 }
 
 final class _MediaLayout {
-  const _MediaLayout(this.id);
+  const _MediaLayout(this.id, {required this.isLegacy});
 
   final String id;
+  final bool isLegacy;
+
+  String get fileName =>
+      '$id${isLegacy ? kMediaFileSuffix : kMediaV1FileSuffix}';
+  String get relativePath => '$kMediaObjectsDirectoryName/$fileName';
+  String get permitFileName => '$id$kMediaPermitSuffix';
 }
 
 final class _Reservation {
-  const _Reservation({required this.file, required this.relativePath});
+  const _Reservation({
+    required this.file,
+    required this.relativePath,
+    required this.layout,
+    this.permitFile,
+  });
 
   final File file;
   final String relativePath;
+  final _MediaLayout layout;
+  final File? permitFile;
+}
+
+final class _PermitRecord {
+  const _PermitRecord({
+    required this.format,
+    required this.state,
+    required this.ownerId,
+    required this.relativePath,
+    required this.length,
+  });
+
+  final int format;
+  final String state;
+  final String ownerId;
+  final String relativePath;
+  final int length;
+
+  bool get isDeletable => state == kMediaPermitDeletable;
+  bool get isProtected => state == kMediaPermitProtected;
 }
 
 sealed class _MediaState {

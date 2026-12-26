@@ -1,3 +1,10 @@
+## Unreleased
+
+- Fixed retained-image cleanup so a retained copy is protected from later package cleanup and is not deleted after journal backup recovery or replay. The published 0.1.0 release can delete a retained copy during later cleanup.
+- Legacy (0.1.0) copies that cannot prove safe deletion are refused for automatic deletion, including ordinary pre-upgrade disposal. A committed accept/discard may report `mediaCleanupFailed`; refused cleanup can keep image bytes, records, requests, and context until a safe deletion path exists. Repeated cleanup passes over the same refused records are stable, but additional refused items can accumulate.
+- Transient permission-read storage I/O during cleanup/protection is reported as a retryable failure (not a refusal) and does not remint deletion rights.
+- Documented that a housekeeping interruption can leave a small orphan permission record after image deletion; it is not reusable and is not counted as image data.
+
 ## 0.1.0
 
 First release of `picker_recovery`.
