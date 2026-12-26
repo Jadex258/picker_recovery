@@ -292,7 +292,11 @@ void main() {
       expect(controller.busy, isFalse);
       expect(controller.host!.attachments, hasLength(1));
       expect(controller.staged, isEmpty);
-      expect(controller.status, contains('cleanup failed'));
+      // Message reflects withheld/refused deletion possibility.
+      expect(
+        controller.status,
+        contains('safe package media deletion could not be established'),
+      );
       expect(await attachmentFiles(), hasLength(1));
     },
   );

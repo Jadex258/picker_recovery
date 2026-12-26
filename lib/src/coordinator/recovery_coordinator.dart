@@ -299,7 +299,10 @@ final class RecoveryCoordinator {
       ),
     );
     _unpersistedCandidates.remove(candidateId);
-    return _deleteResolvedMedia(resolved.media);
+    return _deleteResolvedMedia(
+      resolved.media,
+      excludingCandidateId: candidateId,
+    );
   });
 
   /// Rejects a candidate. Owned media is deleted after the decision is
@@ -354,7 +357,10 @@ final class RecoveryCoordinator {
       ),
     );
     _unpersistedCandidates.remove(candidateId);
-    return _deleteResolvedMedia(resolved.media);
+    return _deleteResolvedMedia(
+      resolved.media,
+      excludingCandidateId: candidateId,
+    );
   });
 
   /// Resolves a candidate without associating it and transfers its media to
@@ -380,6 +386,15 @@ final class RecoveryCoordinator {
     final ResolutionResult? unavailable = await _unusableCopy(candidate);
     if (unavailable != null) {
       return unavailable;
+    }
+    final StoredMedia? media = _own(candidate.media);
+    if (media == null) {
+      return const ResolutionResult(ResolutionStatus.mediaUnavailable);
+    }
+    try {
+      await _mediaStore.protect(media);
+    } on MediaException {
+      throw const RecoveryStorageException(RecoveryStorageFailure.unavailable);
     }
     final DateTime now = _nowAfter(candidate.recoveredAt);
     final CandidateRecord resolved = _withResolution(
@@ -472,6 +487,7 @@ final class RecoveryCoordinator {
     _checkNotClosed();
     // The cached snapshot is not authority for destructive work.
     await _loadLocked();
+    await _ensureOwnerIdLocked();
     final DateTime now = _clock().toUtc();
     final JournalSnapshot snapshot = _snapshot!;
     final bool writable = snapshot.canWrite;
@@ -550,15 +566,25 @@ final class RecoveryCoordinator {
       final StoredMedia? media = candidate.media;
       if (media != null &&
           candidate.resolution != CandidateResolution.retained) {
-        try {
-          final MediaCleanupResult result = await _mediaStore.delete(media);
-          if (result.isDeleted) {
-            removedMedia++;
-          }
-          mediaComplete = result.isComplete;
-          mediaRefused = result.outcome == MediaCleanupOutcome.refused;
-        } on MediaException {
+        final StoredMedia? owned = _own(media);
+        if (owned == null ||
+            _hasLiveDeletionConflict(
+              owned,
+              excludingCandidateId: candidate.id,
+            )) {
           mediaComplete = false;
+          mediaRefused = true;
+        } else {
+          try {
+            final MediaCleanupResult result = await _mediaStore.delete(owned);
+            if (result.isDeleted) {
+              removedMedia++;
+            }
+            mediaComplete = result.isComplete;
+            mediaRefused = result.outcome == MediaCleanupOutcome.refused;
+          } on MediaException {
+            mediaComplete = false;
+          }
         }
         if (!mediaComplete) {
           if (mediaRefused) {
@@ -1162,23 +1188,64 @@ final class RecoveryCoordinator {
     }
   }
 
-  Future<ResolutionResult> _deleteResolvedMedia(StoredMedia? media) async {
+  bool _hasLiveDeletionConflict(
+    StoredMedia media, {
+    String? excludingCandidateId,
+  }) {
+    final String path = media.relativePath;
+    for (final CandidateRecord candidate in _unpersistedCandidates.values) {
+      if (candidate.id == excludingCandidateId) continue;
+      if (candidate.media?.relativePath == path) {
+        return true;
+      }
+    }
+    for (final CandidateRecord candidate in _lastKnownState.candidates) {
+      if (candidate.id == excludingCandidateId) continue;
+      if (candidate.media?.relativePath != path) continue;
+      if (candidate.resolution == CandidateResolution.unresolved ||
+          candidate.resolution == CandidateResolution.retained) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<ResolutionResult> _deleteResolvedMedia(
+    StoredMedia? media, {
+    String? excludingCandidateId,
+  }) async {
     if (media == null) {
       return const ResolutionResult(ResolutionStatus.resolved);
     }
+    final StoredMedia? owned = _own(media);
+    if (owned == null) {
+      return ResolutionResult(
+        ResolutionStatus.mediaCleanupFailed,
+        media: media,
+      );
+    }
+    if (_hasLiveDeletionConflict(
+      owned,
+      excludingCandidateId: excludingCandidateId,
+    )) {
+      return ResolutionResult(
+        ResolutionStatus.mediaCleanupFailed,
+        media: owned,
+      );
+    }
     try {
-      final MediaCleanupResult result = await _mediaStore.delete(media);
+      final MediaCleanupResult result = await _mediaStore.delete(owned);
       if (result.isComplete) {
         return const ResolutionResult(ResolutionStatus.resolved);
       }
       return ResolutionResult(
         ResolutionStatus.mediaCleanupFailed,
-        media: _own(media),
+        media: owned,
       );
     } on MediaException {
       return ResolutionResult(
         ResolutionStatus.mediaCleanupFailed,
-        media: _own(media),
+        media: owned,
       );
     }
   }

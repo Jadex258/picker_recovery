@@ -171,8 +171,10 @@ Future<void> recoverAfterRestart(PickerRecovery recovery) async {
 }
 ```
 
-`accept` and `discard` delete the package copy after persisting the decision.
-Save what you need first, or call `retain`, which is the only keep operation:
+`accept` and `discard` persist the decision before any package-owned deletion
+attempt. Deletion happens only when the package can prove the copy is
+disposable; otherwise the decision is committed and the copy may remain. Save
+what you need first, or call `retain`, which is the only keep operation:
 
 ```dart
 Future<void> keepOrReject(PickerRecovery recovery, String candidateId) async {
@@ -183,6 +185,9 @@ Future<void> keepOrReject(PickerRecovery recovery, String candidateId) async {
   } else if (kept.status == ResolutionStatus.mediaUnavailable) {
     // No complete, readable copy. Discard it instead.
     final ResolutionResult discarded = await recovery.discard(candidateId);
+    if (discarded.status == ResolutionStatus.mediaCleanupFailed) {
+      // Decision persisted, but safe deletion was not established.
+    }
     print(discarded.status);
   }
 }
@@ -192,7 +197,13 @@ Future<void> keepOrReject(PickerRecovery recovery, String candidateId) async {
 pending until `accept`, `discard` or `abandon`. `abandon(requestId)` closes one
 pending request without resolving an outstanding candidate.
 `cleanup()` removes expired tombstones, reports unreferenced media and never
-deletes it.
+deletes it. A cleanup refusal can persist. Keep an independent durable copy of
+important retained images before relying on package cleanup. Files recovered
+under 0.1.0 may remain readable with their original handles but may be refused
+for automatic deletion when safe deletion cannot be established. If housekeeping
+is interrupted after an image file is removed, a small permission record can
+remain; it is not reusable and is not counted as image data. Older 0.1.0
+readers cannot read new-format package copies. Do not downgrade a live store.
 
 A retained reference is caller data. Keep it unconfirmed until a retain call
 you witnessed succeeds for the same candidate and returns the same
@@ -219,9 +230,9 @@ The three decisions are deliberate and terminal for the candidate:
 
 | Decision | What it does | Media |
 | --- | --- | --- |
-| `accept(candidateId, requestId: ...)` | Acknowledges the image for one explicitly chosen request | Package copy deleted after the decision is persisted |
-| `discard(candidateId)` | Rejects the image | Package copy deleted |
-| `retain(candidateId)` | Transfers the image to the caller | Kept; the package never deletes it |
+| `accept(candidateId, requestId: ...)` | Acknowledges the image for one explicitly chosen request | Decision persisted; package copy deleted only when safe deletion is proven |
+| `discard(candidateId)` | Rejects the image | Decision persisted; package copy deleted only when safe deletion is proven |
+| `retain(candidateId)` | Transfers the image to the caller | Protected from package deletion; the package never deletes it |
 
 Save any bytes you need before `accept` or `discard`. `retain` returns a
 `StoredMedia`; persist `relativePath`, `length` and `ownerId` together or you

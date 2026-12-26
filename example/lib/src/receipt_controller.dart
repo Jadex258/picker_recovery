@@ -471,9 +471,9 @@ final class ReceiptController extends ChangeNotifier {
         }
       }
 
-      // Both the bytes and their metadata are durable now. From here the
-      // package copy may be destroyed, so the host copy is never deleted
-      // automatically.
+      // Both the bytes and their metadata are durable now. The package may
+      // attempt deletion only when it can prove the copy is disposable. The host
+      // copy is never deleted automatically.
       final StagedAttachment durableStage = staged;
       acceptAttempted = true;
       final ResolutionResult resolution;
@@ -542,7 +542,9 @@ final class ReceiptController extends ChangeNotifier {
       _host = next;
       _status = status == ResolutionStatus.mediaCleanupFailed
           ? 'Receipt attached to ${draft.title}. The decision was saved, but '
-                'package media cleanup failed. Run cleanup later.'
+                'safe package media deletion could not be established. The '
+                'package copy may remain; keep the saved copy and run cleanup '
+                'later if needed.'
           : 'Receipt attached to ${draft.title}.';
     } catch (_) {
       final HostState? durable = await _reloadHost();
