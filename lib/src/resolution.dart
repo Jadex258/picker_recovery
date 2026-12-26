@@ -19,7 +19,8 @@ enum ResolutionStatus {
   /// upstream source still exists.
   mediaUnavailable,
 
-  /// The record was resolved, but owned media could not be deleted.
+  /// The record was resolved, but owned media could not be deleted or safe
+  /// deletion could not be established.
   mediaCleanupFailed,
 }
 
@@ -28,7 +29,7 @@ final class ResolutionResult {
   /// Creates a result for [status].
   ///
   /// [media] is the retained media, or the media preserved because cleanup
-  /// failed. It is null when no media is involved.
+  /// failed or was withheld. It is null when no media is involved.
   const ResolutionResult(this.status, {this.media});
 
   /// What happened to the record.

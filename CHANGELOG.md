@@ -1,3 +1,8 @@
+## Unreleased
+
+- Corrected transient permission-read I/O handling so operational storage read failures are reported as failed (not refused) and can be retried without reminting deletion rights.
+- Documented that a housekeeping interruption can leave an orphan permission record after image deletion; the record is not reusable and does not count as an image.
+
 ## 0.1.0
 
 First release of `picker_recovery`.

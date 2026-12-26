@@ -219,6 +219,19 @@ final class RecordingMediaStore implements MediaStore {
     return inner.delete(media);
   }
 
+  int protectCalls = 0;
+  Object? protectError;
+
+  @override
+  Future<void> protect(StoredMedia media) async {
+    protectCalls++;
+    final Object? error = protectError;
+    if (error != null) {
+      throw error;
+    }
+    return inner.protect(media);
+  }
+
   @override
   Future<bool> exists(StoredMedia media) {
     final Object? error = existsError;
@@ -352,6 +365,7 @@ final class CoordinatorHarness {
     Duration resolvedRetention = const Duration(days: 7),
     JournalFaultInjector? journalFaults,
     MediaFaultInjector? mediaFaults,
+    void Function(String permitFileName)? beforePermitReadForTest,
     MediaStore Function(MediaStore inner)? wrapMedia,
     JournalStore Function(JournalStore inner)? wrapJournal,
     bool initialize = true,
@@ -374,6 +388,7 @@ final class CoordinatorHarness {
     await harness.open(
       journalFaults: journalFaults,
       mediaFaults: mediaFaults,
+      beforePermitReadForTest: beforePermitReadForTest,
       wrapMedia: wrapMedia,
       wrapJournal: wrapJournal,
       initialize: initialize,
@@ -385,6 +400,7 @@ final class CoordinatorHarness {
   Future<void> restart({
     JournalFaultInjector? journalFaults,
     MediaFaultInjector? mediaFaults,
+    void Function(String permitFileName)? beforePermitReadForTest,
     MediaStore Function(MediaStore inner)? wrapMedia,
     JournalStore Function(JournalStore inner)? wrapJournal,
     bool initialize = true,
@@ -393,6 +409,7 @@ final class CoordinatorHarness {
     await open(
       journalFaults: journalFaults,
       mediaFaults: mediaFaults,
+      beforePermitReadForTest: beforePermitReadForTest,
       wrapMedia: wrapMedia,
       wrapJournal: wrapJournal,
       initialize: initialize,
@@ -402,6 +419,7 @@ final class CoordinatorHarness {
   Future<void> open({
     JournalFaultInjector? journalFaults,
     MediaFaultInjector? mediaFaults,
+    void Function(String permitFileName)? beforePermitReadForTest,
     MediaStore Function(MediaStore inner)? wrapMedia,
     JournalStore Function(JournalStore inner)? wrapJournal,
     bool initialize = true,
@@ -410,6 +428,7 @@ final class CoordinatorHarness {
     final FileMediaStore fileMedia = FileMediaStore(
       mediaRoot,
       faultInjector: mediaFaults,
+      beforePermitReadForTest: beforePermitReadForTest,
     );
     media = fileMedia;
     final MediaStore mediaStore = wrapMedia == null
