@@ -73,7 +73,7 @@ void main() {
     await controller.retain('candidate-1');
 
     expect(controller.retained.single.confirmed, isTrue);
-    expect(controller.status, contains('transferred ownership'));
+    expect(controller.status, contains('kept the existing file for this app'));
     expect((await durableRetained())['confirmed'], isTrue);
   });
 

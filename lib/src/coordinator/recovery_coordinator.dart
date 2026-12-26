@@ -363,8 +363,8 @@ final class RecoveryCoordinator {
     );
   });
 
-  /// Resolves a candidate without associating it and transfers its media to
-  /// the caller.
+  /// Resolves a candidate without associating it and keeps its media for the
+  /// caller.
   ///
   /// A pending request correlated with the candidate is not closed by this
   /// call. It stays pending until accept, discard or abandon.

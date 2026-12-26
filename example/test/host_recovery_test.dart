@@ -343,7 +343,10 @@ void main() {
       await controller.retain('candidate-1');
 
       expect(controller.pendingPicks, hasLength(1));
-      expect(controller.status, contains('transferred ownership'));
+      expect(
+        controller.status,
+        contains('kept the existing file for this app'),
+      );
       expect(controller.status ?? '', isNot(contains('outside the package')));
       expect(controller.retained.single.confirmed, isTrue);
     },

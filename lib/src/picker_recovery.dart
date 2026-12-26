@@ -202,8 +202,8 @@ final class PickerRecovery {
   /// package-owned deletion attempt, so save what you need before calling this.
   ///
   /// [accept] and [retain] are mutually exclusive terminal decisions. If the
-  /// application wants to keep the file, call [retain] instead; it transfers
-  /// the media without associating it. [discard] is the explicit rejection.
+  /// application wants to keep the file, call [retain] instead; it keeps the
+  /// media without associating it. [discard] is the explicit rejection.
   ///
   /// Returns [ResolutionStatus.mediaUnavailable] without changing anything
   /// when the candidate has no complete, readable durable copy.
@@ -232,11 +232,11 @@ final class PickerRecovery {
   Future<ResolutionResult> discard(String candidateId) async =>
       _ready.discard(candidateId);
 
-  /// Transfers a candidate's media to the caller without associating it.
+  /// Keeps a candidate's media for the caller without associating it.
   ///
-  /// This is the only keep operation. The returned media is caller-owned and
-  /// the package never deletes it. [accept] and [retain] are mutually
-  /// exclusive terminal decisions.
+  /// This is the only keep operation. The package protects the copy from
+  /// package deletion and does not delete it during cleanup. [accept] and
+  /// [retain] are mutually exclusive terminal decisions.
   ///
   /// Retaining does not close the correlated request. A pending request stays
   /// pending until [accept], [discard] or [abandon] resolves or closes it.

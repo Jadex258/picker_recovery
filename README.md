@@ -58,6 +58,13 @@ Version 0.1.0 includes the public domain models, the versioned recovery
 journal, the durable media store, the recovery coordinator, an `image_picker`
 adapter and the public `PickerRecovery` API.
 
+This branch also contains unreleased changes to retained-image handling. The
+published 0.1.0 release does not include them. Until a version containing them
+is published, treat 0.1.0 as limited: a retained copy may still be deletable by
+package cleanup, and cleanup can misreport a transient permission-read I/O error
+as a refusal. Rely on the new behavior only after upgrading to a release that
+contains it.
+
 ## Platform support
 
 - **Android**: camera and gallery picks, plus explicit lost-data recovery.
@@ -171,7 +178,7 @@ Future<void> recoverAfterRestart(PickerRecovery recovery) async {
 }
 ```
 
-`accept` and `discard` persist the decision before any package-owned deletion
+`accept` and `discard` persist the decision before any package deletion
 attempt. Deletion happens only when the package can prove the copy is
 disposable; otherwise the decision is committed and the copy may remain. Save
 what you need first, or call `retain`, which is the only keep operation:
@@ -198,17 +205,33 @@ pending until `accept`, `discard` or `abandon`. `abandon(requestId)` closes one
 pending request without resolving an outstanding candidate.
 `cleanup()` removes expired tombstones, reports unreferenced media and never
 deletes it. A cleanup refusal can persist. Keep an independent durable copy of
-important retained images before relying on package cleanup. Files recovered
-under 0.1.0 may remain readable with their original handles but may be refused
-for automatic deletion when safe deletion cannot be established. If housekeeping
-is interrupted after an image file is removed, a small permission record can
-remain; it is not reusable and is not counted as image data. Older 0.1.0
-readers cannot read new-format package copies. Do not downgrade a live store.
+important images before relying on package cleanup.
 
-A retained reference is caller data. Keep it unconfirmed until a retain call
+For present legacy media recovered under 0.1.0 (before a deletion-permission
+record exists), the package refuses automatic deletion even for ordinary
+pre-upgrade disposal. A committed `accept` or `discard` can return
+`mediaCleanupFailed`. Refused cleanup can keep image bytes, candidate records,
+associated requests and context indefinitely after expiry. Repeated cleanup
+passes over the same refused records were stable in verification, but additional
+refused items can accumulate over time.
+
+A cleanup refusal means safe deletion was not proven. A retryable storage I/O
+failure is reported separately as a failed cleanup/deletion attempt. Neither
+outcome deletes bytes. If housekeeping is interrupted after an image file is
+removed, a small permission record can remain; it is not reusable and is not
+counted as image data. Older 0.1.0 readers cannot read new-format package
+copies. Do not downgrade a live store. Journal backup recovery rolls back
+journal state only; it does not undo media-copy or media-protection side
+effects.
+
+A retained reference is caller data. Keep it unconfirmed until a `retain` call
 you witnessed succeeds for the same candidate and returns the same
-`relativePath`, `length` and `ownerId`. Reading the bytes does not prove that
-ownership moved: an outstanding candidate is still package-owned.
+`relativePath`, `length` and `ownerId`. Repair can replay an already retained
+file. Current status, readability and `alreadyResolved` do not prove which
+earlier decision occurred, and an outstanding candidate does not by itself
+prove package ownership. Keep an independent durable copy when the image
+matters, and handle replayed duplicates safely by matching the exact retained
+reference.
 
 ```dart
 Future<void> retainSafely(PickerRecovery recovery, String candidateId) async {
@@ -232,7 +255,7 @@ The three decisions are deliberate and terminal for the candidate:
 | --- | --- | --- |
 | `accept(candidateId, requestId: ...)` | Acknowledges the image for one explicitly chosen request | Decision persisted; package copy deleted only when safe deletion is proven |
 | `discard(candidateId)` | Rejects the image | Decision persisted; package copy deleted only when safe deletion is proven |
-| `retain(candidateId)` | Transfers the image to the caller | Protected from package deletion; the package never deletes it |
+| `retain(candidateId)` | Keeps the image for the caller | Protected from package deletion; package cleanup does not delete it |
 
 Save any bytes you need before `accept` or `discard`. `retain` returns a
 `StoredMedia`; persist `relativePath`, `length` and `ownerId` together or you
@@ -324,6 +347,17 @@ storage.
   can lose the payload.
 - Unreferenced media is reported for reconciliation, never deleted
   automatically.
+- The published 0.1.0 release can delete a retained copy during later cleanup
+  and can misclassify a transient permission-read I/O error as a refusal. The
+  fixes are on this branch but unreleased; do not rely on them until published.
+- Present legacy media without a deletion-permission record may be refused for
+  automatic deletion even for ordinary pre-upgrade disposal. Refused cleanup can
+  keep image bytes, records, requests and context after expiry; repeated passes
+  over the same refused records were stable, but additional refused items can
+  accumulate.
+- Journal backup recovery rolls back journal state only. It can replay an
+  already retained file. Current status, readability and `alreadyResolved` do
+  not prove which earlier decision occurred.
 - A media reference is bound to the owner that issued it. A path and length you
   persist yourself are metadata, not a read handle. The owner identity is an
   identity, not an authentication proof.
