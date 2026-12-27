@@ -110,12 +110,13 @@ adapter and the public `PickerRecovery` API.
 
 Version 0.2.0 also fixes retained-image handling: a retained copy is protected
 from later package cleanup and is not deleted after journal backup recovery or
-replay. In published 0.1.0, a successful retain followed by loss of the latest
-journal, explicit recovery of a prior unresolved record, and a later
-destructive decision could result in loss of the retained copy during cleanup
-(repair alone did not delete the image in the reproduced regression). 0.2.0
-also reports transient permission-read storage I/O as a retryable failure (not
-a refusal). The 0.1.0 limitations remain relevant for apps still on 0.1.0.
+replay. In 0.1.0, restoring an older journal could make an already retained
+image appear unresolved. A later accept, discard, or cleanup of a replayed
+decision could delete the file. Repair alone did not delete it in the
+reproduced case. In 0.2.0, cleanup reports a temporary error reading a
+deletion-permission record as a failed attempt that can be retried. Missing or
+invalid permission causes cleanup to refuse deletion. The 0.1.0 limitations
+remain relevant for apps still on 0.1.0.
 
 ## Platform support
 
@@ -379,20 +380,25 @@ storage.
   can lose the payload.
 - Unreferenced media is reported for reconciliation, never deleted
   automatically.
-- Published 0.1.0 can delete a retained copy during later cleanup and can
-  misclassify a transient permission-read storage I/O error as a refusal. 0.2.0
-  fixes those cases for journal replay when media and ownership storage are
-  intact; it does not promise recovery from arbitrary device restores or
-  already-missing bytes.
-- Present legacy (0.1.0) media without a deletion-permission record may be
-  refused for automatic deletion by 0.2.0, including ordinary pre-upgrade
-  disposal. A committed `accept` or `discard` can report `mediaCleanupFailed`.
-  Refused cleanup can keep image bytes, records, requests and context
-  indefinitely, even past expiry; repeated passes over the same refused records
-  were stable in verification, but additional refused items can accumulate.
-  Retryable storage I/O is reported separately as a failed cleanup/deletion
-  attempt. There is no automatic purge, no live-root downgrade, and no
-  restoration of already missing bytes.
+- In 0.1.0, restoring an older journal could make an already retained image
+  appear unresolved. A later accept, discard, or cleanup of a replayed decision
+  could delete the file. Repair alone did not delete it in the reproduced case.
+  In 0.2.0, a retained copy is protected from later package cleanup after
+  journal backup recovery or replay when media and ownership storage are intact.
+  Cleanup reports a temporary error reading a deletion-permission record as a
+  failed attempt that can be retried. Missing or invalid permission causes
+  cleanup to refuse deletion. This does not promise recovery from arbitrary
+  device restores or already-missing bytes, and journal backup recovery rolls
+  back journal state only (independent storage rollback is not coordinated).
+- All present legacy (0.1.0) copies are ineligible for automatic removal by
+  0.2.0 because they have no deletion-permission record, including ordinary
+  pre-upgrade disposal. A committed `accept` or `discard` can report
+  `mediaCleanupFailed`. Refused cleanup can keep image bytes, records, requests
+  and context indefinitely, even past expiry; repeated passes over the same
+  refused records were stable in verification, but additional refused items can
+  accumulate. Retryable storage I/O is reported separately as a failed
+  cleanup/deletion attempt. There is no automatic purge, no live-root
+  downgrade, and no restoration of already missing bytes.
 - Journal backup recovery rolls back journal state only. It can replay an
   already retained file. Current status, readability and `alreadyResolved` do
   not prove which earlier decision occurred.
