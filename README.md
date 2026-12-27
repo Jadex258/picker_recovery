@@ -12,13 +12,63 @@ Runnable example: [example/](example).
 
 ## Install
 
-```sh
-flutter pub add picker_recovery
+Hosted dependency (use this form after version 0.2.0 is published on pub.dev):
+
+```yaml
+dependencies:
+  picker_recovery: ^0.2.0
 ```
+
+```sh
+flutter pub add picker_recovery:^0.2.0
+```
+
+Consumers on `^0.1.0` do not receive 0.2.0 automatically; opt in by updating
+the version constraint to `^0.2.0` (or an explicit 0.2.x range).
+
+Local development / pinned Git (when 0.2.0 is not yet available on pub.dev, or
+for local work):
+
+```yaml
+dependencies:
+  picker_recovery:
+    git:
+      url: https://github.com/Jadex258/picker_recovery.git
+      ref: <commit-or-tag>
+```
+
+For local development in this repository, the example uses a path dependency.
 
 Use it when an Android app picks one image from the camera or gallery and the
 host process may die while the picker is in front. A normal ephemeral pick that
 is never recovered does not need it.
+
+## Upgrade checklist (0.1.0 -> 0.2.0)
+
+Before upgrading an app that may have retained recovered media:
+
+- Keep independent copies of important retained media outside package storage.
+- Complete or record original references before upgrade (keep `relativePath`,
+  `length`, and `ownerId` together for retained references you still need).
+- After upgrade, all present legacy (0.1.0) files are ineligible for automatic
+  removal by 0.2.0, including ordinary pre-upgrade disposal. A committed
+  `accept` or `discard` can report `mediaCleanupFailed`.
+- Refused cleanup can keep image bytes, candidate records, requests, and
+  context indefinitely, even past expiry. Additional refused items can
+  accumulate over time. Repeated cleanup passes over the same refused records
+  were stable in verification.
+- Retryable storage I/O is reported separately as a failed cleanup/deletion
+  attempt (not a refusal). Neither outcome deletes bytes.
+- There is no automatic purge, no live-root downgrade, and no restoration of
+  already missing bytes.
+- 0.2.0 protects retained images during journal replay only when the media and
+  ownership storage are intact. It does not promise recovery from arbitrary
+  device restores or already-missing bytes.
+- Keep host checks before association (`accept`): confirm account, draft,
+  revision, and field ownership with the user. Stage/copy bytes before
+  destructive decisions.
+- Keep one picker owner per process (no direct `image_picker` use alongside
+  this package) and keep the Android single-image limitation in mind.
 
 ## The failure it solves
 
@@ -54,16 +104,19 @@ Future<void> recoverAfterRestart(PickerRecovery recovery) async {
 
 ## Status
 
-Version 0.1.0 includes the public domain models, the versioned recovery
+Version 0.2.0 includes the public domain models, the versioned recovery
 journal, the durable media store, the recovery coordinator, an `image_picker`
 adapter and the public `PickerRecovery` API.
 
-This branch also contains unreleased changes to retained-image handling. The
-published 0.1.0 release does not include them. Until a version containing them
-is published, treat 0.1.0 as limited: a retained copy may still be deletable by
-package cleanup, and cleanup can misreport a transient permission-read I/O error
-as a refusal. Rely on the new behavior only after upgrading to a release that
-contains it.
+Version 0.2.0 also fixes retained-image handling: a retained copy is protected
+from later package cleanup and is not deleted after journal backup recovery or
+replay. In 0.1.0, restoring an older journal could make an already retained
+image appear unresolved. A later accept, discard, or cleanup of a replayed
+decision could delete the file. Repair alone did not delete it in the
+reproduced case. In 0.2.0, cleanup reports a temporary error reading a
+deletion-permission record as a failed attempt that can be retried. Missing or
+invalid permission causes cleanup to refuse deletion. The 0.1.0 limitations
+remain relevant for apps still on 0.1.0.
 
 ## Platform support
 
@@ -74,25 +127,6 @@ contains it.
 - **Web**: not supported. The package uses `dart:io` for its private storage.
 
 ## Usage
-
-For an unreleased checkout, add this checkout as a path dependency:
-
-```yaml
-dependencies:
-  picker_recovery:
-    path: ../picker_recovery
-```
-
-Or use the repository as a git dependency. Replace `<reviewed commit>` with a
-commit you reviewed; do not track a moving branch in production:
-
-```yaml
-dependencies:
-  picker_recovery:
-    git:
-      url: https://github.com/Jadex258/picker_recovery.git
-      ref: <reviewed commit>
-```
 
 ### Open the owner once
 
@@ -207,13 +241,12 @@ pending request without resolving an outstanding candidate.
 deletes it. A cleanup refusal can persist. Keep an independent durable copy of
 important images before relying on package cleanup.
 
-For present legacy media recovered under 0.1.0 (before a deletion-permission
-record exists), the package refuses automatic deletion even for ordinary
-pre-upgrade disposal. A committed `accept` or `discard` can return
-`mediaCleanupFailed`. Refused cleanup can keep image bytes, candidate records,
-associated requests and context indefinitely after expiry. Repeated cleanup
-passes over the same refused records were stable in verification, but additional
-refused items can accumulate over time.
+For present legacy (0.1.0) files without a deletion-permission record, 0.2.0
+refuses automatic deletion, including ordinary pre-upgrade disposal. A committed
+`accept` or `discard` can return `mediaCleanupFailed`. Refused cleanup can keep
+image bytes, candidate records, associated requests and context indefinitely
+after expiry. Repeated cleanup passes over the same refused records were stable
+in verification, but additional refused items can accumulate over time.
 
 A cleanup refusal means safe deletion was not proven. A retryable storage I/O
 failure is reported separately as a failed cleanup/deletion attempt. Neither
@@ -347,14 +380,25 @@ storage.
   can lose the payload.
 - Unreferenced media is reported for reconciliation, never deleted
   automatically.
-- The published 0.1.0 release can delete a retained copy during later cleanup
-  and can misclassify a transient permission-read I/O error as a refusal. The
-  fixes are on this branch but unreleased; do not rely on them until published.
-- Present legacy media without a deletion-permission record may be refused for
-  automatic deletion even for ordinary pre-upgrade disposal. Refused cleanup can
-  keep image bytes, records, requests and context after expiry; repeated passes
-  over the same refused records were stable, but additional refused items can
-  accumulate.
+- In 0.1.0, restoring an older journal could make an already retained image
+  appear unresolved. A later accept, discard, or cleanup of a replayed decision
+  could delete the file. Repair alone did not delete it in the reproduced case.
+  In 0.2.0, a retained copy is protected from later package cleanup after
+  journal backup recovery or replay when media and ownership storage are intact.
+  Cleanup reports a temporary error reading a deletion-permission record as a
+  failed attempt that can be retried. Missing or invalid permission causes
+  cleanup to refuse deletion. This does not promise recovery from arbitrary
+  device restores or already-missing bytes, and journal backup recovery rolls
+  back journal state only (independent storage rollback is not coordinated).
+- All present legacy (0.1.0) copies are ineligible for automatic removal by
+  0.2.0 because they have no deletion-permission record, including ordinary
+  pre-upgrade disposal. A committed `accept` or `discard` can report
+  `mediaCleanupFailed`. Refused cleanup can keep image bytes, records, requests
+  and context indefinitely, even past expiry; repeated passes over the same
+  refused records were stable in verification, but additional refused items can
+  accumulate. Retryable storage I/O is reported separately as a failed
+  cleanup/deletion attempt. There is no automatic purge, no live-root
+  downgrade, and no restoration of already missing bytes.
 - Journal backup recovery rolls back journal state only. It can replay an
   already retained file. Current status, readability and `alreadyResolved` do
   not prove which earlier decision occurred.
