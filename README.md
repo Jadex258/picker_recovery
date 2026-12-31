@@ -146,7 +146,11 @@ Future<void> openRecovery() async {
   final PickerRecovery recovery = PickerRecovery();
   await recovery.initialize();
   try {
-    await pickImage(recovery);
+    final PickOutcome outcome = await pickImage(recovery);
+    // Handle the outcome in your host flow (save, cancel, or report failure).
+    if (outcome is PickFailed) {
+      // Show a host-owned error state. Do not log raw paths or errors.
+    }
   } finally {
     await recovery.close();
   }
@@ -156,22 +160,17 @@ Future<void> openRecovery() async {
 ### Pick an image
 
 ```dart
-Future<void> pickImage(PickerRecovery recovery) async {
+Future<PickOutcome> pickImage(PickerRecovery recovery) async {
   final PickOutcome outcome = await recovery.pickImage(
     source: PickSource.gallery,
     context: PickContext(key: 'draft-42/receipt'),
   );
 
-  if (outcome is PickCompleted) {
-    final String ephemeralPath = outcome.path;
-    // The picker path is ephemeral: copy the file before relying on it.
-    print(ephemeralPath);
-  } else if (outcome is PickCancelled) {
-    // A normal empty result. This is not a lost-data read.
-  } else if (outcome is PickFailed) {
-    final Object error = outcome.error;
-    print(error);
-  }
+  // PickCompleted: the path is ephemeral picker-cache output; copy it durably
+  // before relying on it.
+  // PickCancelled: normal empty result; not a lost-data read.
+  // PickFailed: handle the failure in host code without logging raw errors.
+  return outcome;
 }
 ```
 
@@ -183,12 +182,14 @@ first. If inspection finds no outstanding candidates, or only incomplete/unreada
 copies, do not guess and do not resolve anything automatically.
 
 Call `recoverLostData()` only from a separate explicit user action or a
-documented retry path. It is destructive upstream. Review the returned report:
-`blocked` means no upstream read was attempted (for example degraded journal,
-platform unsupported, or an outstanding candidate already exists); `upstreamError`
-means the read failed; `upstreamEmpty` means no lost data was returned. An empty
-or failed read is not proof of cancellation, and pending work may still need
-another explicit check or a deliberate abandon decision.
+documented retry path. It is destructive upstream. Review the returned report in
+order: check `blocked` first (no upstream read was attempted, for example degraded
+journal, platform unsupported, or an outstanding candidate already exists), then
+`upstreamError` (the read failed). Only after confirming there was no block and no
+error should you interpret `upstreamEmpty` as "no lost data was returned on that
+successful upstream read attempt". `upstreamEmpty` can also be true for inspection
+reports or blocked calls, so the flag alone is not enough. Never infer cancellation;
+pending work may still need another explicit check or a deliberate abandon decision.
 
 When a complete candidate exists, the host handoff must stay explicit:
 
