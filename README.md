@@ -142,15 +142,11 @@ remain relevant for apps still on 0.1.0.
 ```dart
 import 'package:picker_recovery/picker_recovery.dart';
 
-Future<void> openRecovery() async {
+Future<PickOutcome> openRecovery() async {
   final PickerRecovery recovery = PickerRecovery();
   await recovery.initialize();
   try {
-    final PickOutcome outcome = await pickImage(recovery);
-    // Handle the outcome in your host flow (save, cancel, or report failure).
-    if (outcome is PickFailed) {
-      // Show a host-owned error state. Do not log raw paths or errors.
-    }
+    return await pickImage(recovery);
   } finally {
     await recovery.close();
   }
