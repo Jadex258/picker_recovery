@@ -1,0 +1,59 @@
+﻿name: Bug report
+description: Report a reproducible problem in picker_recovery.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting: search existing issues and pull requests.
+        Privacy: do not include secrets, raw journals, personal identifiers, personal media, sensitive logs, or vulnerability details. For vulnerabilities, use the private route in SECURITY.md.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and pull requests.
+          required: true
+        - label: This is not a security vulnerability. (Security reports use SECURITY.md.)
+          required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: What you observed and what you expected instead.
+      placeholder: |
+        Observed:
+        Expected:
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal reproduction
+      description: Smallest steps or code needed to reproduce the problem.
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include what you know. "Unknown" is fine for fields you do not have.
+      placeholder: |
+        - picker_recovery version:
+        - Flutter version:
+        - Dart version:
+        - Android version/device or emulator:
+        - Picker source (camera/gallery):
+        - App restarted/process died during pick?:
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra context
+      description: Optional sanitized logs, stack traces, or notes. Do not attach private media or raw journals.
+    validations:
+      required: false

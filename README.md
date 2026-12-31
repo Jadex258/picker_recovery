@@ -463,6 +463,10 @@ to `main` and manual dispatches (`.github/workflows/ci.yml`).
 - `path_provider` 2.1.7, `path_provider_android` 2.3.2
 - Android 15 / API 35 emulator (`google_apis`, x86_64)
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the quickest way to make a small docs fix, how to run the root and example checks, and the recovery-change checklist. For security reports, use [SECURITY.md](SECURITY.md).
+
 ## License
 
 BSD 3-Clause. Copyright (c) 2026 Jadex258. See [LICENSE](LICENSE).
