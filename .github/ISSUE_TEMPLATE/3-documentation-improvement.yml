@@ -1,0 +1,44 @@
+﻿name: Documentation improvement
+description: Report a docs problem or suggest a clearer explanation.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting: search existing issues and pull requests.
+        Privacy: do not include secrets, raw journals, personal identifiers, personal media, sensitive logs, or vulnerability details.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and pull requests.
+          required: true
+  - type: input
+    id: location
+    attributes:
+      label: Documentation location
+      description: File path, section heading, or URL.
+      placeholder: README.md > Usage
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is unclear or incorrect?
+      description: Describe the current problem.
+    validations:
+      required: true
+  - type: textarea
+    id: suggestion
+    attributes:
+      label: Suggested improvement
+      description: What would make it clearer or more accurate?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra context
+      description: Optional notes. Do not attach private media or raw journals.
+    validations:
+      required: false

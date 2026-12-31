@@ -1,0 +1,43 @@
+﻿name: Feature request
+description: Suggest an improvement for a real picker_recovery workflow.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before submitting: search existing issues and pull requests.
+        Privacy: do not include secrets, raw journals, personal identifiers, personal media, sensitive logs, or vulnerability details.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and pull requests.
+          required: true
+  - type: textarea
+    id: workflow
+    attributes:
+      label: Real workflow
+      description: What are you trying to do, and where does the current behavior get in the way?
+    validations:
+      required: true
+  - type: textarea
+    id: workaround
+    attributes:
+      label: Current workaround
+      description: What do you do today instead? If there is no workaround, say so.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What change would help? Include API or behavior notes if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Extra context
+      description: Optional sanitized details. Do not attach private media or raw journals.
+    validations:
+      required: false

@@ -1,0 +1,5 @@
+﻿blank_issues_enabled: true
+contact_links:
+  - name: Report a security vulnerability (private)
+    url: https://github.com/Jadex258/picker_recovery/security/advisories/new
+    about: Use GitHub private vulnerability reporting. Do not open public issues for vulnerabilities.
