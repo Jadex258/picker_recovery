@@ -1,7 +1,6 @@
 # picker_recovery
 
-Recovers a single image picked from the camera or the gallery when Android
-killed the host process before the result reached the app.
+Recover and review a single Android camera or gallery image after the app process dies during a pick.
 
 [![pub version](https://img.shields.io/pub/v/picker_recovery.svg)](https://pub.dev/packages/picker_recovery)
 [![pub points](https://img.shields.io/pub/points/picker_recovery.svg)](https://pub.dev/packages/picker_recovery/score)
@@ -10,9 +9,11 @@ killed the host process before the result reached the app.
 Package: [pub.dev/packages/picker_recovery](https://pub.dev/packages/picker_recovery).
 Runnable example: [example/](example).
 
-## Install
+If your app can already persist the intended draft/field before launch, call `image_picker.retrieveLostData()` explicitly, restore app state, confirm where the image belongs, save bytes durably, and reconcile uncertain outcomes, then `image_picker` alone may be enough. Repicking is also an acceptable product choice for some apps.
 
-Hosted dependency (use this form after version 0.2.0 is published on pub.dev):
+`picker_recovery` adds a small Android-only, single-image handoff around that case: one app-wide picker owner, journaled request context, a durable candidate copy when copying succeeds, and explicit `accept`, `discard`, or `retain` decisions. It does not prove request association, restore your draft, provide a transaction across your store and its journal, or guarantee exactly-once delivery.
+
+## Install
 
 ```yaml
 dependencies:
@@ -26,8 +27,8 @@ flutter pub add picker_recovery:^0.2.0
 Consumers on `^0.1.0` do not receive 0.2.0 automatically; opt in by updating
 the version constraint to `^0.2.0` (or an explicit 0.2.x range).
 
-Local development / pinned Git (when 0.2.0 is not yet available on pub.dev, or
-for local work):
+For local development in this repository, the example uses a path dependency.
+To pin a specific commit during development, use a Git dependency:
 
 ```yaml
 dependencies:
@@ -36,8 +37,6 @@ dependencies:
       url: https://github.com/Jadex258/picker_recovery.git
       ref: <commit-or-tag>
 ```
-
-For local development in this repository, the example uses a path dependency.
 
 Use it when an Android app picks one image from the camera or gallery and the
 host process may die while the picker is in front. A normal ephemeral pick that
@@ -79,26 +78,37 @@ pickImage(...)` is gone with the dead process, and the photo appears lost.
 
 `picker_recovery` journals the request before launching the picker, keeps
 durable state across the restart, and exposes the lost result as a
-**candidate** that your app can inspect, confirm and accept:
+**candidate** that your app can inspect before making any decision:
 
 ```dart
 import 'package:picker_recovery/picker_recovery.dart';
 
-Future<void> recoverAfterRestart(PickerRecovery recovery) async {
+Future<void> inspectAfterRestart(PickerRecovery recovery) async {
   await recovery.initialize();
 
-  // Explicit and destructive: only after a user action or a documented retry.
-  final RecoveryReport report = await recovery.recoverLostData();
-  if (report.upstreamEmpty) {
-    // Not a cancellation. Pending work is kept.
+  // Inspection only: reads durable package state and does not consume
+  // upstream lost data.
+  final RecoveryReport survived = await recovery.inspectOutstanding();
+
+  if (survived.blocked != null) {
+    // Recovery is not available in this state (for example unsupported
+    // platform or another owner). Show the block and stop.
     return;
   }
-  for (final RecoveredCandidate candidate in report.outstanding) {
-    // Check the account and draft, show the preview, and ask the user.
-    // Save the bytes to durable host storage before calling accept.
-    // A candidate context is a hint, never proof.
-    print(candidate.id);
+
+  for (final RecoveredCandidate candidate in survived.outstanding) {
+    // Review each candidate explicitly. A candidate context is a hint, not
+    // proof of account, draft, field, or ownership.
+    if (candidate.copyState == CopyState.complete) {
+      // A complete durable copy exists. Show a preview and let the user choose
+      // the right destination before any host save or resolution.
+    } else {
+      // The copy is incomplete or unavailable. Do not guess; reconcile it.
+    }
   }
+
+  // If there is no outstanding candidate, offer a separate explicit user
+  // action or documented retry that calls recoverLostData().
 }
 ```
 
@@ -168,49 +178,29 @@ Future<void> pickImage(PickerRecovery recovery) async {
 
 ### After a restart
 
-Nothing is read from the picker automatically. Inspect durable state, then ask
-for lost data explicitly.
+Nothing is read from the picker automatically. Start with `initialize()` and
+`inspectOutstanding()` as shown above. Handle already outstanding candidates
+first. If the report is blocked, empty, or only has incomplete copies, do not
+guess and do not resolve anything automatically.
 
-```dart
-import 'dart:typed_data';
+Call `recoverLostData()` only from a separate explicit user action or a
+documented retry path. It is destructive upstream: an empty result is not proof
+of cancellation, and pending work may still need another explicit check or a
+deliberate abandon decision.
 
-import 'package:picker_recovery/picker_recovery.dart';
+When a complete candidate exists, the host handoff must stay explicit:
 
-Future<void> recoverAfterRestart(PickerRecovery recovery) async {
-  await recovery.initialize();
+1. Select one specific candidate and one specific context/request. Never pick the first candidate or first request automatically.
+2. Show a preview. Treat candidate context as a hint, not proof.
+3. Verify the current host account or installation, draft revision, field, and request eligibility. Ask the user to confirm the destination.
+4. Before `accept`, durably save the bytes and an idempotent staged host record (candidate, request, draft/revision, install/field, and media reference as your app needs).
+5. If either host save fails or is uncertain, stop. Leave the candidate unresolved and reconcile before continuing.
+6. After `accept`, distinguish final host indexing from package resolution. `mediaCleanupFailed` means the decision was saved but package cleanup did not prove deletion. `alreadyResolved` does not prove acceptance for the selected request. Missing or unavailable media and thrown exceptions need explicit reconciliation; a thrown accept can be uncertain.
 
-  final RecoveryReport survived = await recovery.inspectOutstanding();
-  for (final RecoveredCandidate candidate in survived.outstanding) {
-    if (candidate.copyState != CopyState.complete) {
-      continue;
-    }
-    // Readable only while this owner issued the reference.
-    final Uint8List bytes = await recovery.readMedia(candidate.media!);
-    print(bytes.length);
-  }
-
-  // The explicit, destructive upstream read.
-  final RecoveryReport recovered = await recovery.recoverLostData();
-  if (recovered.blocked != null) {
-    print(recovered.blocked);
-    return;
-  }
-  if (recovered.outstanding.isEmpty) {
-    return;
-  }
-
-  final RecoveredCandidate candidate = recovered.outstanding.first;
-  // Check the current account and draft, show the image, and ask the user
-  // before confirming. A candidate context is not proof of association.
-  if (recovered.pendingPicks.isNotEmpty) {
-    final ResolutionResult accepted = await recovery.accept(
-      candidate.id,
-      requestId: recovered.pendingPicks.first.requestId,
-    );
-    print(accepted.status);
-  }
-}
-```
+The runnable receipt example shows this host-side sequence:
+[`example/lib/src/receipt_controller.dart`](example/lib/src/receipt_controller.dart)
+and [`example/README.md`](example/README.md). The sample is scoped to a local
+demo; it does not implement every production account check.
 
 `accept` and `discard` persist the decision before any package deletion
 attempt. Deletion happens only when the package can prove the copy is
