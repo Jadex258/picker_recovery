@@ -38,8 +38,9 @@ package. All images are synthetic.
   `retain`: on success it transfers responsibility for the existing file to
   the host only as witnessed by that successful retain. The full reference,
   including `relativePath`, `length` and `ownerId`, is saved before the call,
-  so a later host save failure still leaves a usable but **unconfirmed**
-  reference.
+  so a later host save failure still leaves an **unconfirmed** reference that
+  may help reconciliation, but it is not proof of ownership and may not be
+  usable later.
 - A retained reference is confirmed only when this app witnesses a successful
   `retain` for the same candidate and a matching `relativePath`, `length` and
   `ownerId`. Journal repair can replay an already retained file.

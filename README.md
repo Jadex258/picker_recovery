@@ -9,7 +9,7 @@ Recover and review a single Android camera or gallery image after the app proces
 Package: [pub.dev/packages/picker_recovery](https://pub.dev/packages/picker_recovery).
 Runnable example: [example/](example).
 
-If your app can already persist the intended draft/field before launch, call `image_picker.retrieveLostData()` explicitly, restore app state, confirm where the image belongs, save bytes durably, and reconcile uncertain outcomes, then `image_picker` alone may be enough. Repicking is also an acceptable product choice for some apps.
+If your app can already persist the intended draft/field before launch, call `retrieveLostData()` on your `ImagePicker` instance after restart, restore app state, confirm where the image belongs, save bytes durably, and reconcile uncertain outcomes, then `image_picker` alone may be enough. Repicking is also an acceptable product choice for some apps.
 
 `picker_recovery` adds a small Android-only, single-image handoff around that case: one app-wide picker owner, journaled request context, a durable candidate copy when copying succeeds, and explicit `accept`, `discard`, or `retain` decisions. It does not prove request association, restore your draft, provide a transaction across your store and its journal, or guarantee exactly-once delivery.
 
@@ -84,26 +84,25 @@ durable state across the restart, and exposes the lost result as a
 import 'package:picker_recovery/picker_recovery.dart';
 
 Future<void> inspectAfterRestart(PickerRecovery recovery) async {
+  // initialize() opens durable state. It can throw RecoveryStorageException
+  // when storage is unavailable/corrupted/unsupported. A degraded journal can
+  // load read-only; recoverJournalFromBackup() is the explicit repair.
   await recovery.initialize();
 
   // Inspection only: reads durable package state and does not consume
   // upstream lost data.
   final RecoveryReport survived = await recovery.inspectOutstanding();
 
-  if (survived.blocked != null) {
-    // Recovery is not available in this state (for example unsupported
-    // platform or another owner). Show the block and stop.
-    return;
-  }
-
   for (final RecoveredCandidate candidate in survived.outstanding) {
     // Review each candidate explicitly. A candidate context is a hint, not
     // proof of account, draft, field, or ownership.
-    if (candidate.copyState == CopyState.complete) {
-      // A complete durable copy exists. Show a preview and let the user choose
-      // the right destination before any host save or resolution.
+    if (candidate.copyState == CopyState.complete && candidate.media != null) {
+      // Copy completion is recorded, but it does not prove current readability.
+      // Show a preview only after a successful read, and handle read failure
+      // before any attachment or resolution.
     } else {
-      // The copy is incomplete or unavailable. Do not guess; reconcile it.
+      // The copy is incomplete or unavailable. Leave it unresolved and
+      // reconcile it explicitly; do not guess.
     }
   }
 
@@ -180,13 +179,16 @@ Future<void> pickImage(PickerRecovery recovery) async {
 
 Nothing is read from the picker automatically. Start with `initialize()` and
 `inspectOutstanding()` as shown above. Handle already outstanding candidates
-first. If the report is blocked, empty, or only has incomplete copies, do not
-guess and do not resolve anything automatically.
+first. If inspection finds no outstanding candidates, or only incomplete/unreadable
+copies, do not guess and do not resolve anything automatically.
 
 Call `recoverLostData()` only from a separate explicit user action or a
-documented retry path. It is destructive upstream: an empty result is not proof
-of cancellation, and pending work may still need another explicit check or a
-deliberate abandon decision.
+documented retry path. It is destructive upstream. Review the returned report:
+`blocked` means no upstream read was attempted (for example degraded journal,
+platform unsupported, or an outstanding candidate already exists); `upstreamError`
+means the read failed; `upstreamEmpty` means no lost data was returned. An empty
+or failed read is not proof of cancellation, and pending work may still need
+another explicit check or a deliberate abandon decision.
 
 When a complete candidate exists, the host handoff must stay explicit:
 
@@ -207,22 +209,20 @@ attempt. Deletion happens only when the package can prove the copy is
 disposable; otherwise the decision is committed and the copy may remain. Save
 what you need first, or call `retain`, which is the only keep operation:
 
-```dart
-Future<void> keepOrReject(PickerRecovery recovery, String candidateId) async {
-  final ResolutionResult kept = await recovery.retain(candidateId);
-  if (kept.status == ResolutionStatus.resolved) {
-    final Uint8List bytes = await recovery.readMedia(kept.media!);
-    print(bytes.length);
-  } else if (kept.status == ResolutionStatus.mediaUnavailable) {
-    // No complete, readable copy. Discard it instead.
-    final ResolutionResult discarded = await recovery.discard(candidateId);
-    if (discarded.status == ResolutionStatus.mediaCleanupFailed) {
-      // Decision persisted, but safe deletion was not established.
-    }
-    print(discarded.status);
-  }
-}
-```
+If you need to keep the file, use `retain(candidateId)` as a separate explicit
+decision. Do not turn a failed retain into `discard`. If the user chooses to
+reject the file, use a separate explicit `discard` decision after review.
+
+Safe retain sequence (see the receipt controller for a full host-side example:
+[`example/lib/src/receipt_controller.dart`](example/lib/src/receipt_controller.dart)):
+
+1. Save the complete expected reference durably as **unconfirmed** before calling `retain` (`relativePath`, `length`, `ownerId` for the same candidate). If that staging write fails or is uncertain, stop and reconcile; do not call `retain`.
+2. Call `retain(candidateId)`. It returns a `ResolutionResult`; on `resolved` it includes the retained `StoredMedia` reference.
+3. Confirm the reference only after a witnessed `resolved` result for the same candidate whose returned `relativePath`, `length` and `ownerId` match the staged reference, and after that confirmation is durably saved.
+4. If confirmation save fails, keep the reference unconfirmed and reconcile. If the result is `alreadyResolved`, `notFound`, `mediaUnavailable`, a mismatch, or an uncertain exception, keep it unconfirmed and reconcile explicitly. `mediaUnavailable` can come from a failed readability check; retry may be appropriate, but it is not guaranteed to succeed.
+5. Never use readability, candidate presence/absence, current status, or `alreadyResolved` as proof of the earlier decision. Journal repair can replay an already retained file.
+
+A retained reference is caller data. An unconfirmed reference may still help reconciliation, but it is not proof of ownership and may not be usable later. Keep an independent durable copy when the image matters.
 
 `retain` does not close the correlated request. A pending request stays
 pending until `accept`, `discard` or `abandon`. `abandon(requestId)` closes one
@@ -247,29 +247,6 @@ copies. Do not downgrade a live store. Journal backup recovery rolls back
 journal state only; it does not undo media-copy or media-protection side
 effects.
 
-A retained reference is caller data. Keep it unconfirmed until a `retain` call
-you witnessed succeeds for the same candidate and returns the same
-`relativePath`, `length` and `ownerId`. Repair can replay an already retained
-file. Current status, readability and `alreadyResolved` do not prove which
-earlier decision occurred, and an outstanding candidate does not by itself
-prove package ownership. Keep an independent durable copy when the image
-matters, and handle replayed duplicates safely by matching the exact retained
-reference.
-
-```dart
-Future<void> retainSafely(PickerRecovery recovery, String candidateId) async {
-  final ResolutionResult result = await recovery.retain(candidateId);
-  if (result.status == ResolutionStatus.resolved) {
-    final StoredMedia media = result.media!;
-    // Save relativePath, length and ownerId together, then mark it confirmed.
-    print('${media.relativePath} ${media.length} ${media.ownerId}');
-  } else if (result.status == ResolutionStatus.alreadyResolved) {
-    // This does not prove that retain transferred the file.
-    print('Retention is unconfirmed');
-  }
-}
-```
-
 ### Accept, discard or retain
 
 The three decisions are deliberate and terminal for the candidate:
@@ -281,8 +258,9 @@ The three decisions are deliberate and terminal for the candidate:
 | `retain(candidateId)` | Keeps the image for the caller | Protected from package deletion; package cleanup does not delete it |
 
 Save any bytes you need before `accept` or `discard`. `retain` returns a
-`StoredMedia`; persist `relativePath`, `length` and `ownerId` together or you
-will only have metadata after a restart. A repeated call returns
+`ResolutionResult`; when the result is `resolved`, it includes the retained
+`StoredMedia` reference. Persist `relativePath`, `length` and `ownerId` together
+or you will only have metadata after a restart. A repeated call returns
 `alreadyResolved` and does not repeat media work.
 
 ### Check the host before associating
