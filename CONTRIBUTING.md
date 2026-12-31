@@ -2,40 +2,57 @@
 
 ## Quickest path: small documentation fix
 
-For a typo or small docs correction:
+For a typo or small docs correction, you can use GitHub's web editor (no Flutter install needed):
 
-1. Fork `https://github.com/Jadex258/picker_recovery` on GitHub and clone your fork.
-2. Create a branch from `main`:
-   - Windows (PowerShell): `git checkout -b docs/<short-topic>`
-   - macOS/Linux: `git checkout -b docs/<short-topic>`
-3. Edit the file, run the root checks below, then open a pull request to `main`.
+1. Open the file on GitHub and choose **Edit** (forking if prompted).
+2. Make the prose change, use **Preview** to check formatting, and confirm any links you touched still point to the right place.
+3. Open a pull request to `main` in `Jadex258/picker_recovery` and describe what changed.
 
-No issue is required for a small docs fix. If you find an existing issue or pull request for the same change, comment there instead of duplicating work.
+CI runs on pull requests. In the PR, say which checks you ran (or "docs-only, no local checks").
+No issue is required for a small docs fix. If an existing issue or pull request already covers it, comment there instead of duplicating work.
 
 ## Before you start
 
 - Search existing issues and pull requests: https://github.com/Jadex258/picker_recovery/issues and https://github.com/Jadex258/picker_recovery/pulls
 - For a bug, include a minimal reproduction, observed behavior, expected behavior, and environment details (package version, Flutter/Dart, Android version/device or emulator, picker source, and whether the app was restarted).
-- For larger behavior or API changes, open an issue or discussion proposal first so the problem and scope are clear before code work starts.
+- For larger behavior or API changes, open a GitHub issue first so the problem and scope are clear before code work starts. (GitHub Discussions is not enabled for this repository.)
 
-## Local setup (Windows and Unix)
-
-Placeholders: replace `<your-account>` with your GitHub user and `<short-topic>` with a short branch name.
-
-```sh
-git clone https://github.com/<your-account>/picker_recovery.git
-cd picker_recovery
-git remote add upstream https://github.com/Jadex258/picker_recovery.git
-git checkout -b <short-topic>
-flutter pub get
-```
+## Local setup for code or larger doc changes
 
 Supported minimums (from `pubspec.yaml`): Dart `^3.13.0`, Flutter `>=3.47.0`.
 CI currently runs Flutter `3.47.5` (Dart `3.13.4`) on `ubuntu-latest` (`.github/workflows/ci.yml`). Versions inside the declared range other than the verified minimum and CI version are not routinely tested.
 
+1. Fork `https://github.com/Jadex258/picker_recovery` on GitHub.
+2. Clone your fork and create a branch (replace `<your-github-user>` with your GitHub username):
+
+```sh
+git clone https://github.com/<your-github-user>/picker_recovery.git
+cd picker_recovery
+git remote add upstream https://github.com/Jadex258/picker_recovery.git
+git checkout -b docs/clarify-recovery
+```
+
+3. Make your change, then stage and review the specific file(s) you changed:
+
+```sh
+git add CONTRIBUTING.md
+git diff --staged
+```
+
+4. Commit and push the branch to your fork:
+
+```sh
+git commit -m "docs: clarify recovery checklist"
+git push -u origin docs/clarify-recovery
+```
+
+5. Open a pull request from `docs/clarify-recovery` in your fork to `main` in `Jadex258/picker_recovery`. In the PR, say which checks you ran.
+
 ## Checks
 
-Run mandatory root checks from the repository root (same commands CI runs):
+CI runs on pull requests. Run the checks that match your change locally when you can, and report what you ran or skipped.
+
+Mandatory root checks for code changes (from the repository root; same commands CI runs):
 
 ```sh
 flutter pub get
@@ -44,7 +61,7 @@ flutter analyze --fatal-infos
 flutter test
 ```
 
-Run mandatory example checks from `example/`:
+Mandatory example checks when example-related code changes (from `example/`):
 
 ```sh
 cd example
@@ -94,7 +111,7 @@ Include regression proof appropriate to the change (focused unit/widget test, or
 
 - Keep the PR focused and describe the problem, the change, and how you verified it.
 - Link the related issue when one exists.
-- Open the PR against `main` with the verification you actually ran.
+- Open the PR against `main` with the verification you actually ran (or clearly note what was skipped/not applicable).
 - Maintainers review for correctness, scope, compatibility with the recovery guarantees above, and test evidence. Review feedback or a request for changes does not mean the contribution is unwelcome; approval is not promised.
 
 ## Reporting issues and security

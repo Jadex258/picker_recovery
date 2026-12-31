@@ -31,10 +31,10 @@ body:
   - type: textarea
     id: suggestion
     attributes:
-      label: Suggested improvement
-      description: What would make it clearer or more accurate?
+      label: Suggested improvement (optional)
+      description: Optional. If you have a suggested wording or fix, add it here.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: context
     attributes:

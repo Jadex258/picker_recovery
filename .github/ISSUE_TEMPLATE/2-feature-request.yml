@@ -30,10 +30,10 @@ body:
   - type: textarea
     id: proposal
     attributes:
-      label: Proposed change
-      description: What change would help? Include API or behavior notes if relevant.
+      label: Proposed change (optional)
+      description: Optional. If you have an idea, describe it. Include API or behavior notes if relevant.
     validations:
-      required: true
+      required: false
   - type: textarea
     id: context
     attributes:

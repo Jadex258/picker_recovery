@@ -40,8 +40,8 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: Include versions and Android/picker details when relevant.
-      value: |
+      description: Include what you know. "Unknown" is fine for fields you do not have.
+      placeholder: |
         - picker_recovery version:
         - Flutter version:
         - Dart version:
