@@ -36,15 +36,20 @@ package. All images are synthetic.
   attachment.
 - **Discard** is a confirmed destructive decision. **Keep a copy** is
   `retain`: on success it transfers responsibility for the existing file to
-  the host. The full reference, including `ownerId`, is saved before the call,
-  so a later host save failure still leaves a usable but **unconfirmed**
-  reference. A reference is confirmed only when this app witnesses a
-  successful retain for the same image and a matching reference. Reading the
-  bytes never confirms it: an outstanding candidate is still package-owned and
-  a later discard can delete the file. The app offers an explicit retry while
-  the candidate is outstanding, and removing a reference never deletes the
-  file. Retain does not close the pending request, so the app can abandon that
-  request explicitly.
+  the host only as witnessed by that successful retain. The full reference,
+  including `relativePath`, `length` and `ownerId`, is saved before the call,
+  so a later host save failure still leaves an **unconfirmed** reference that
+  may help reconciliation, but it is not proof of ownership and may not be
+  usable later.
+- A retained reference is confirmed only when this app witnesses a successful
+  `retain` for the same candidate and a matching `relativePath`, `length` and
+  `ownerId`. Journal repair can replay an already retained file.
+- Readable bytes, candidate presence or absence, current status, and
+  `alreadyResolved` do not prove which earlier decision happened or who owns
+  the file now. Reading bytes never confirms ownership. The app offers an
+  explicit retry while the matching candidate is outstanding, and removing a
+  reference never deletes the file. Retain does not close the pending request,
+  so the app can abandon that request explicitly.
 - The saved attachments survive an app restart.
 
 ## Run it
@@ -112,3 +117,9 @@ can stay unconfirmed if the process dies around `retain`: the app cannot tell
 whether the package committed, so it keeps the full reference and says so
 instead of claiming the file was kept. There is no exactly-once promise across
 the two stores.
+
+Upgrade caution (0.1.0 -> 0.2.0): present legacy files and associated context
+may remain indefinitely; there is no automatic purge, no live-store downgrade,
+and no restoration of already-missing bytes. Keep independent important copies
+and keep full retained references (`relativePath`, `length`, `ownerId`)
+together.
