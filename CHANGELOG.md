@@ -1,3 +1,9 @@
+## 0.2.1
+
+- Documentation-only patch; no runtime or public API changes.
+- Clarified the recovery integration guide: inspect outstanding work before explicit lost-data retrieval, confirm account/draft/field association before using a recovered file, stage bytes durably in host storage before `accept()`, and handle `retain()` with explicit ownership and cleanup limits.
+- Linked the Android recovery demo and walkthrough from the README.
+
 ## 0.2.0
 
 - Fixed retained-image cleanup so a retained copy is protected from later package cleanup and is not deleted after journal backup recovery or replay. In 0.1.0, restoring an older journal could make an already retained image appear unresolved. A later accept, discard, or cleanup of a replayed decision could delete the file. Repair alone did not delete it in the reproduced case.
