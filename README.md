@@ -9,6 +9,10 @@ Recover and review a single Android camera or gallery image after the app proces
 Package: [pub.dev/packages/picker_recovery](https://pub.dev/packages/picker_recovery).
 Runnable example: [example/](example).
 
+[![Android camera recovery in Flutter. The user reviews a recovered photo, confirms the draft and sees the receipt after restart.](https://jadex258.vercel.app/assets/picker-recovery/teaser.gif)](https://jadex258.vercel.app/picker-recovery/)
+
+[Watch the 31-second trailer with sound and the technical walkthrough](https://jadex258.vercel.app/picker-recovery/)
+
 If your app can already persist the intended draft/field before launch, call `retrieveLostData()` on your `ImagePicker` instance after restart, restore app state, confirm where the image belongs, save bytes durably, and reconcile uncertain outcomes, then `image_picker` alone may be enough. Repicking is also an acceptable product choice for some apps.
 
 `picker_recovery` adds a small Android-only, single-image handoff around that case: one app-wide picker owner, journaled request context, a durable candidate copy when copying succeeds, and explicit `accept`, `discard`, or `retain` decisions. It does not prove request association, restore your draft, provide a transaction across your store and its journal, or guarantee exactly-once delivery.
